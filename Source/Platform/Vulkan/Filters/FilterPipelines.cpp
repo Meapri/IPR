@@ -564,13 +564,14 @@ bool FilterPipelines::record(
     }
 
     const size_t alignedSize = (parameters.size() + 15) & ~size_t{15};
-    const BufferAllocation parameterData = uploads.allocate(alignedSize, storageOffsetAlignment);
+    const BufferAllocation parameterData = uploads.allocateZeroPadded(
+        parameters.data(),
+        parameters.size(),
+        alignedSize,
+        storageOffsetAlignment
+    );
     if (!parameterData) {
         return false;
-    }
-    std::memset(parameterData.mapped, 0, parameterData.size);
-    if (!parameters.empty()) {
-        std::memcpy(parameterData.mapped, parameters.data(), parameters.size());
     }
 
     const auto samplerFor = [&](VkFormat format) {
@@ -690,13 +691,14 @@ bool FilterPipelines::recordBatch(
             return false;
         }
         const size_t alignedSize = (item.parameters.size() + 15) & ~size_t{15};
-        const BufferAllocation parameterData = uploads.allocate(alignedSize, storageOffsetAlignment);
+        const BufferAllocation parameterData = uploads.allocateZeroPadded(
+            item.parameters.data(),
+            item.parameters.size(),
+            alignedSize,
+            storageOffsetAlignment
+        );
         if (!parameterData) {
             return false;
-        }
-        std::memset(parameterData.mapped, 0, parameterData.size);
-        if (!item.parameters.empty()) {
-            std::memcpy(parameterData.mapped, item.parameters.data(), item.parameters.size());
         }
         const VkDescriptorSet set = descriptors.allocate(layout_, {
             DescriptorBinding::combinedImageSampler(0, inputImage->view(), samplerFor(inputImage->format())),

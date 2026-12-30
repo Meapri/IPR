@@ -165,7 +165,45 @@ BufferAllocation UploadArena::allocate(const void *data, size_t size, size_t ali
     return {created.buffer, 0, size, created.mapped};
 }
 
+BufferAllocation UploadArena::allocateZeroPadded(
+    const void *data,
+    size_t dataSize,
+    size_t paddedSize,
+    size_t alignment
+) {
+    const size_t totalSize = std::max(dataSize, paddedSize);
+    const BufferAllocation allocation = allocate(nullptr, totalSize, alignment);
+    if (!allocation || !allocation.mapped) {
+        return allocation;
+    }
+    if (data && dataSize > 0) {
+        std::memcpy(allocation.mapped, data, dataSize);
+    }
+    if (allocation.size > dataSize) {
+        std::memset(allocation.mapped + dataSize, 0, static_cast<size_t>(allocation.size) - dataSize);
+    }
+    return allocation;
+}
+
+BufferAllocation UploadArena::allocateZeroed(size_t size, size_t alignment) {
+    if (size == 0) {
+        size = 4;
+    }
+    const size_t effectiveAlignment = std::max<size_t>(4, alignment);
+    for (const CachedZeroSlice &cached : zeroSlices_) {
+        if (cached.size == size && cached.alignment >= effectiveAlignment) {
+            return cached.allocation;
+        }
+    }
+    const BufferAllocation allocation = allocateZeroPadded(nullptr, 0, size, effectiveAlignment);
+    if (allocation) {
+        zeroSlices_.push_back({size, effectiveAlignment, allocation});
+    }
+    return allocation;
+}
+
 void UploadArena::endFrame() {
+    zeroSlices_.clear();
     if (activeChunks_.empty()) {
         return;
     }
@@ -196,6 +234,7 @@ void UploadArena::endFrame() {
 }
 
 void UploadArena::purge() {
+    zeroSlices_.clear();
     for (Chunk &chunk : activeChunks_) {
         destroyChunk(chunk);
     }

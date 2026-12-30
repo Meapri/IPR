@@ -165,8 +165,14 @@ bool PathFieldRasterizer::record(
     parameters.segmentCount = static_cast<uint32_t>(segments.size());
 
     const BufferAllocation parameterData = uploads.allocate(&parameters, sizeof(PathFieldParameters), storageOffsetAlignment);
+    const size_t rawSegmentBytes = segments.size() * sizeof(path::PathSegment);
     const size_t segmentBytes = std::max<size_t>(segments.size(), 1) * sizeof(path::PathSegment);
-    const BufferAllocation segmentData = uploads.allocate(segmentBytes, storageOffsetAlignment);
+    const BufferAllocation segmentData = uploads.allocateZeroPadded(
+        segments.data(),
+        rawSegmentBytes,
+        segmentBytes,
+        storageOffsetAlignment
+    );
     const size_t scratchAlignment = std::max<size_t>(
         storageOffsetAlignment,
         std::max<size_t>(texelBytes, device_.capabilities().optimalBufferCopyOffsetAlignment)
@@ -177,10 +183,6 @@ bool PathFieldRasterizer::record(
     );
     if (!parameterData || !segmentData || !rows) {
         return false;
-    }
-    std::memset(segmentData.mapped, 0, segmentBytes);
-    if (!segments.empty()) {
-        std::memcpy(segmentData.mapped, segments.data(), segments.size() * sizeof(path::PathSegment));
     }
 
     const VkDescriptorSet set = descriptors.allocate(layout_, {

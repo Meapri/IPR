@@ -70,6 +70,12 @@ public:
     /// Releases pooled and transient resources between frames.
     void releaseTransientResources();
 
+    /// Waits for in-flight GPU work and immediately releases transient offscreen render targets,
+    /// intermediate backdrop/glass FBOs, auxiliary attachments, staging/upload/scratch buffers,
+    /// descriptor pools, and empty VRAM slabs while keeping compiled `VkPipeline`s and
+    /// `VkPipelineCache` warm.
+    void trimTransientResources();
+
     /// Frees every image and buffer the renderer can rebuild from the layer tree, including atlases and
     /// cached rasters, once the GPU is done with them. Pipelines stay. The output's window being detached
     /// does this, so hidden surfaces cost no image memory; the next frame redraws everything.

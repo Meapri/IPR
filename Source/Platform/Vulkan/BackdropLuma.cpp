@@ -359,4 +359,10 @@ void BackdropLumaPipelines::discardPending(std::vector<PendingBackdropLumaMeasur
     pending.clear();
 }
 
+void BackdropLumaPipelines::releaseTransientResources() {
+    if (readbackPool_) {
+        readbackPool_->buffers.clear();
+    }
+}
+
 } // namespace ipr::vulkan

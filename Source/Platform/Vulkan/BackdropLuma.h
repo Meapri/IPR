@@ -51,6 +51,7 @@ public:
 
     void submitPending(Device &device, std::vector<PendingBackdropLumaMeasurement> &pending);
     void discardPending(std::vector<PendingBackdropLumaMeasurement> &pending);
+    void releaseTransientResources();
 
     bool hasPendingMeasurements() const {
         return readbackPool_->inFlight > 0;

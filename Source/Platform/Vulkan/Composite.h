@@ -150,6 +150,9 @@ public:
     VkImageView gradientNoiseView();
     VkSampler nearestSampler() const;
 
+    /// Releases lazily recreated helper textures while keeping compiled pipelines and layouts warm.
+    void releaseTransientResources();
+
 private:
     bool ensureInitialized();
     VkPipeline createExtendedPipeline(

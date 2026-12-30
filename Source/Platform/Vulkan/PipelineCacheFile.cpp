@@ -9,13 +9,32 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 
 namespace ipr::vulkan {
+
+namespace {
+
+bool readAll(int fd, uint8_t *destination, size_t size) {
+    size_t offset = 0;
+    while (offset < size) {
+        const ssize_t count = ::read(fd, destination + offset, size - offset);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            return false;
+        }
+        offset += static_cast<size_t>(count);
+    }
+    return true;
+}
+
+} // namespace
 
 std::string defaultPipelineCachePath() {
     #if defined(__linux__) && !defined(__ANDROID__)
@@ -28,6 +47,25 @@ std::string defaultPipelineCachePath() {
     }
     #endif
     return {};
+}
+
+uint64_t pipelineCacheBlobHash(std::span<const uint8_t> data) {
+    constexpr uint64_t kOffsetBasis = 14695981039346656037ull;
+    constexpr uint64_t kPrime = 1099511628211ull;
+    uint64_t hash = kOffsetBasis ^ static_cast<uint64_t>(data.size());
+    size_t offset = 0;
+    while (offset + sizeof(uint64_t) <= data.size()) {
+        uint64_t word = 0;
+        std::memcpy(&word, data.data() + offset, sizeof(word));
+        hash ^= word;
+        hash *= kPrime;
+        offset += sizeof(uint64_t);
+    }
+    while (offset < data.size()) {
+        hash ^= static_cast<uint64_t>(data[offset++]);
+        hash *= kPrime;
+    }
+    return hash;
 }
 
 bool pipelineCacheMatchesDevice(std::span<const uint8_t> data, const VkPhysicalDeviceProperties &properties) {
@@ -44,12 +82,33 @@ bool pipelineCacheMatchesDevice(std::span<const uint8_t> data, const VkPhysicalD
 }
 
 std::vector<uint8_t> readPipelineCacheFile(const std::string &path, const VkPhysicalDeviceProperties &properties) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
         return {};
     }
-    std::vector<uint8_t> data{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    if (file.bad() || !pipelineCacheMatchesDevice(data, properties)) {
+    struct stat info{};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < static_cast<off_t>(sizeof(VkPipelineCacheHeaderVersionOne))) {
+        ::close(fd);
+        return {};
+    }
+    const size_t fileSize = static_cast<size_t>(info.st_size);
+    // Validate the Vulkan header before allocating and reading a multi-megabyte cache blob.
+    VkPipelineCacheHeaderVersionOne header{};
+    if (!readAll(fd, reinterpret_cast<uint8_t *>(&header), sizeof(header)) ||
+        header.headerSize < sizeof(header) || header.headerSize > fileSize ||
+        header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+        header.vendorID != properties.vendorID ||
+        header.deviceID != properties.deviceID ||
+        std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE) != 0) {
+        ::close(fd);
+        return {};
+    }
+    std::vector<uint8_t> data(fileSize);
+    std::memcpy(data.data(), &header, sizeof(header));
+    const bool ok = readAll(fd, data.data() + sizeof(header), fileSize - sizeof(header));
+    ::close(fd);
+    if (!ok) {
         return {};
     }
     return data;

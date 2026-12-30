@@ -400,8 +400,13 @@ void FrameEncoder::discard() {
     }
 }
 
+void FrameEncoder::releaseTransientResources() {
+    auxiliaryAttachments_.clear();
+}
+
 namespace {
 
+template <typename BarrierList>
 void collectImageLevelBarriers(
     Image &img,
     uint32_t baseLevel,
@@ -410,7 +415,7 @@ void collectImageLevelBarriers(
     VkPipelineStageFlags dstStage,
     VkAccessFlags dstAccess,
     bool preservesContents,
-    std::vector<VkImageMemoryBarrier> &barriers,
+    BarrierList &barriers,
     VkPipelineStageFlags &srcStageMask,
     VkPipelineStageFlags &dstStageMask
 ) {
@@ -474,7 +479,7 @@ void FrameEncoder::transitionImageLevels(
     VkAccessFlags dstAccess,
     bool preservesContents
 ) {
-    std::vector<VkImageMemoryBarrier> barriers;
+    BarrierBatch barriers;
     VkPipelineStageFlags srcStageMask = 0;
     VkPipelineStageFlags dstStageMask = 0;
     collectImageLevelBarriers(
@@ -499,7 +504,7 @@ void FrameEncoder::transitionImageLevels(
             nullptr,
             0,
             nullptr,
-            static_cast<uint32_t>(barriers.size()),
+            barriers.size(),
             barriers.data()
         );
     }
@@ -546,8 +551,7 @@ void FrameEncoder::validateTransitions(const ScheduledPass &pass) {
 
 void FrameEncoder::applyTransitions(VkCommandBuffer cmd, const ScheduledPass &pass, RenderPassMode passMode) {
     const rendering::FrameSchedule &schedule = frame_.schedule();
-    std::vector<VkImageMemoryBarrier> barriers;
-    barriers.reserve(pass.endTransition - pass.firstTransition);
+    BarrierBatch barriers;
     VkPipelineStageFlags srcStageMask = 0;
     VkPipelineStageFlags dstStageMask = 0;
     for (uint32_t entry = pass.firstTransition; entry < pass.endTransition; ++entry) {
@@ -563,7 +567,7 @@ void FrameEncoder::applyTransitions(VkCommandBuffer cmd, const ScheduledPass &pa
             nullptr,
             0,
             nullptr,
-            static_cast<uint32_t>(barriers.size()),
+            barriers.size(),
             barriers.data()
         );
     }
@@ -573,7 +577,7 @@ void FrameEncoder::collectTransition(
     const rendering::ResourceTransition &transition,
     FrameOperationKind passKind,
     RenderPassMode passMode,
-    std::vector<VkImageMemoryBarrier> &barriers,
+    BarrierBatch &barriers,
     VkPipelineStageFlags &srcStageMask,
     VkPipelineStageFlags &dstStageMask
 ) {
@@ -702,7 +706,7 @@ void FrameEncoder::applyTransition(
     const rendering::ResourceTransition &transition,
     FrameOperationKind passKind
 ) {
-    std::vector<VkImageMemoryBarrier> barriers;
+    BarrierBatch barriers;
     VkPipelineStageFlags srcStageMask = 0;
     VkPipelineStageFlags dstStageMask = 0;
     collectTransition(transition, passKind, RenderPassMode::standard, barriers, srcStageMask, dstStageMask);
@@ -716,7 +720,7 @@ void FrameEncoder::applyTransition(
             nullptr,
             0,
             nullptr,
-            static_cast<uint32_t>(barriers.size()),
+            barriers.size(),
             barriers.data()
         );
     }
@@ -942,7 +946,7 @@ void FrameEncoder::encodeDraw(const ScheduledPass &pass, RenderPassMode passMode
         ? VK_IMAGE_LAYOUT_GENERAL
         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     if (output->root()->mipState(0).layout != expectedLayout) {
-        std::vector<VkImageMemoryBarrier> layoutBarriers;
+        BarrierBatch layoutBarriers;
         VkPipelineStageFlags srcStage = 0;
         VkPipelineStageFlags dstStage = 0;
         collectImageLevelBarriers(
@@ -972,7 +976,7 @@ void FrameEncoder::encodeDraw(const ScheduledPass &pass, RenderPassMode passMode
                 nullptr,
                 0,
                 nullptr,
-                static_cast<uint32_t>(layoutBarriers.size()),
+                layoutBarriers.size(),
                 layoutBarriers.data()
             );
         }
@@ -1089,8 +1093,7 @@ void FrameEncoder::encodeBlit(size_t index, AuditRecord *audit) {
                 const bool overwritesWholeDestination =
                     step.destinationX == 0 && step.destinationY == 0 &&
                     step.width == destination->width() && step.height == destination->height();
-                std::vector<VkImageMemoryBarrier> copyBarriers;
-                copyBarriers.reserve(2);
+                BarrierBatch copyBarriers;
                 VkPipelineStageFlags copySrcStage = 0;
                 VkPipelineStageFlags copyDstStage = 0;
                 collectImageLevelBarriers(
@@ -1127,7 +1130,7 @@ void FrameEncoder::encodeBlit(size_t index, AuditRecord *audit) {
                         nullptr,
                         0,
                         nullptr,
-                        static_cast<uint32_t>(copyBarriers.size()),
+                        copyBarriers.size(),
                         copyBarriers.data()
                     );
                 }

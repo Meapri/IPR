@@ -374,6 +374,7 @@ bool Device::initialize(const Options &options) {
 
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physicalDevice_, &properties);
+    physicalDeviceProperties_ = properties;
     vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memoryProperties_);
     for (uint32_t index = 0; index < memoryProperties_.memoryTypeCount; ++index) {
         if ((memoryProperties_.memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) != 0) {
@@ -551,6 +552,7 @@ void Device::createPipelineCache(const VkPhysicalDeviceProperties &properties) {
         }
     }
     vkGetPipelineCacheData(device_, pipelineCache_, &savedPipelineCacheBytes_, nullptr);
+    savedPipelineCacheHash_ = loadedPipelineCache_ ? pipelineCacheBlobHash(saved) : 0;
 }
 
 bool Device::savePipelineCache() {
@@ -564,9 +566,8 @@ bool Device::savePipelineCache() {
     if (size == savedPipelineCacheBytes_) {
         return true;
     }
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(physicalDevice_, &properties);
-    const std::vector<uint8_t> stored = readPipelineCacheFile(pipelineCachePath_, properties);
+    const std::vector<uint8_t> stored = readPipelineCacheFile(pipelineCachePath_, physicalDeviceProperties_);
+    const uint64_t storedHash = stored.empty() ? 0 : pipelineCacheBlobHash(stored);
     if (!stored.empty()) {
         VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         info.initialDataSize = stored.size();
@@ -585,11 +586,19 @@ bool Device::savePipelineCache() {
         return false;
     }
     data.resize(size);
+    const uint64_t dataHash = pipelineCacheBlobHash(data);
+    if (!stored.empty() && data.size() == stored.size() && dataHash == storedHash &&
+        std::memcmp(data.data(), stored.data(), data.size()) == 0) {
+        savedPipelineCacheBytes_ = data.size();
+        savedPipelineCacheHash_ = dataHash;
+        return true;
+    }
     if (!writePipelineCacheFile(pipelineCachePath_, data)) {
         IPR_REPORT_ERROR(kCategory, "could not save the pipeline cache to ", pipelineCachePath_);
         return false;
     }
     savedPipelineCacheBytes_ = data.size();
+    savedPipelineCacheHash_ = dataHash;
     return true;
 }
 

@@ -145,6 +145,54 @@ void testReentrantRetirementInsideCleanupCallback() {
     requireNoValidationIssues(baseline);
 }
 
+void testImageMemoryAllocatorSegregatesSmallAndLargeSlabs() {
+    Device::Options options;
+    options.enablesSurfaceExtensions = false;
+    options.pipelineCachePath.clear();
+    auto device = Device::create(options);
+    CHECK(device != nullptr);
+
+    // Allocate a 4 MiB render target (large slab class) and a tiny 16x16 texture (small slab class).
+    Image::Descriptor largeDesc;
+    largeDesc.width = 1024;
+    largeDesc.height = 1024;
+    largeDesc.format = VK_FORMAT_R8G8B8A8_UNORM;
+    largeDesc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    auto largeImage = Image::create(*device, largeDesc);
+    CHECK(largeImage != nullptr);
+
+    Image::Descriptor smallDesc;
+    smallDesc.width = 16;
+    smallDesc.height = 16;
+    smallDesc.format = VK_FORMAT_R8G8B8A8_UNORM;
+    smallDesc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    auto smallImage = Image::create(*device, smallDesc);
+    CHECK(smallImage != nullptr);
+
+    const auto bothStats = device->imageMemory().stats();
+    CHECK_GREATER_EQUAL(bothStats.slabCount, 2u);
+    CHECK_GREATER_EQUAL(bothStats.slabBytes, 4u * 1024u * 1024u);
+
+    // Freeing the large image and trimming must release the entire large slab even while the
+    // tiny persistent image remains alive.
+    largeImage.reset();
+    device->waitUntilIdle();
+    device->imageMemory().trimEmptySlabs();
+
+    const auto afterTrim = device->imageMemory().stats();
+    CHECK_EQUAL(afterTrim.emptySlabCount, 0u);
+    CHECK_EQUAL(afterTrim.activeSuballocations, 1u);
+    CHECK_LESS_EQUAL(afterTrim.slabBytes, 2u * 1024u * 1024u);
+
+    smallImage.reset();
+    device->waitUntilIdle();
+    device->imageMemory().trimEmptySlabs();
+    const auto emptyStats = device->imageMemory().stats();
+    CHECK_EQUAL(emptyStats.slabCount, 0u);
+    CHECK_EQUAL(emptyStats.slabBytes, 0u);
+    CHECK_EQUAL(device->validationIssueCount(), 0u);
+}
+
 } // namespace
 
 int main() {
@@ -155,5 +203,6 @@ int main() {
         {"SingleChannelUploadAndReadback", testSingleChannelUploadAndReadback},
         {"FenceGatedRetirementWaitsForSubmission", testFenceGatedRetirementWaitsForSubmission},
         {"ReentrantRetirementInsideCleanupCallback", testReentrantRetirementInsideCleanupCallback},
+        {"ImageMemoryAllocatorSegregatesSmallAndLargeSlabs", testImageMemoryAllocatorSegregatesSmallAndLargeSlabs},
     });
 }

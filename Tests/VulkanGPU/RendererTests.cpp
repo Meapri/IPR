@@ -1851,6 +1851,113 @@ void testReleasedDeviceMemoryIsRebuilt() {
     requireNoValidationIssues(baseline);
 }
 
+void testTrimTransientAndDetachReleasesAllRendererVRAM() {
+    Device::Options options;
+    options.enablesSurfaceExtensions = false;
+    options.pipelineCachePath.clear();
+    auto device = Device::create(options);
+    CHECK(device != nullptr);
+
+    vulkan::LayerRenderer renderer(device);
+    renderer.setRenderScale(1.0);
+    renderer.frameEncoder().setAuditsDeclarations(true);
+    renderer.frameEncoder().setValidatesUsages(true);
+
+    // Rich scene exercising glass, SDF, gradients, shadows, corner masks, and image atlases.
+    auto root = Fixture::layer(Rect(0, 0, 128, 128));
+    auto gradient = std::make_shared<GradientLayer>();
+    gradient->setFrame(Rect(0, 0, 128, 128));
+    gradient->setColors({{0.1f, 0.3f, 0.8f, 1}, {0.9f, 0.5f, 0.2f, 1}});
+    root->addSublayer(gradient);
+
+    auto container = Fixture::layer(Rect(8, 8, 64, 64));
+    container->setCornerRadius(14);
+    container->setClipToBounds(true);
+    container->addSublayer(Fixture::layer(Rect(-4, -4, 72, 72), Color{0.9f, 0.2f, 0.2f, 1}));
+    container->addSublayer(Fixture::layer(Rect(16, 16, 48, 48), Color{0.2f, 0.7f, 0.3f, 1}));
+    root->addSublayer(container);
+
+    auto shadowed = Fixture::layer(Rect(72, 16, 36, 36), Color{0.2f, 0.3f, 0.9f, 1});
+    shadowed->setShadowOpacity(0.8);
+    shadowed->setShadowRadius(3);
+    shadowed->setShadowOffset({4, 4});
+    shadowed->setShadowPathIsBounds(true);
+    root->addSublayer(shadowed);
+
+    auto imageLayer = Fixture::layer(Rect(16, 80, 32, 32));
+    imageLayer->setContent(std::make_shared<ImageContent>(std::make_shared<QuadrantImage>(32)));
+    root->addSublayer(imageLayer);
+
+    auto shape = std::make_shared<SDFLayer>();
+    shape->setFrame(Rect(52, 52, 64, 64));
+    shape->setEffect(SDFOutputEffect{});
+    shape->setCompositesInParent(false);
+    auto elem = std::make_shared<SDFElementLayer>();
+    elem->setFrame(Rect(8, 8, 48, 48));
+    elem->setCornerRadius(16);
+    shape->addSublayer(elem);
+    root->addSublayer(shape);
+
+    auto glassLayer = std::make_shared<BackdropLayer>();
+    glassLayer->setFrame(Rect(52, 52, 64, 64));
+    auto glass = std::make_shared<GlassBackgroundFilter>();
+    glass->setShape(shape);
+    glass->setInnerRefraction({-16, 8});
+    glass->setBlur({6, {-24.0f, -1, 0, 0}, {1, 0.5f, 0.5f, 1}});
+    glass->setFace({{1.0f, 0.2f, 1.1f}, {1, 1, 1, 0.2f}, 1, 0.05});
+    glassLayer->setFilters({glass});
+    root->addSublayer(glassLayer);
+
+    auto output = std::make_shared<OffscreenOutput>(*device, 128, 128);
+    renderer.setOutput(output);
+    renderer.setLayer(root);
+
+    CHECK(renderer.renderIfNeeded());
+    const auto baselineReadback = iprtest::readImageLevel(*device, *output->image());
+    CHECK(baselineReadback.has_value());
+    const auto shownStats = device->imageMemory().stats();
+    CHECK_GREATER(shownStats.activeSuballocatedBytes + shownStats.dedicatedBytes, 0u);
+
+    // 1. trimTransientResources() frees transient render targets/FBOs/empty slabs and re-renders byte-identically.
+    renderer.trimTransientResources();
+    CHECK(renderer.needsRedraw());
+    CHECK_EQUAL(device->retiredInFlightBytes(), 0u);
+    const auto trimmedStats = device->imageMemory().stats();
+    CHECK_EQUAL(trimmedStats.emptySlabCount, 0u);
+    CHECK_LESS(trimmedStats.activeSuballocatedBytes, shownStats.activeSuballocatedBytes);
+
+    CHECK(renderer.renderIfNeeded());
+    const auto afterTrim = iprtest::readImageLevel(*device, *output->image());
+    CHECK(afterTrim.has_value());
+    CHECK(afterTrim->bytes == baselineReadback->bytes);
+
+    // 2. 10 full detach/re-attach cycles must leave 0 renderer-owned image allocations when hidden
+    //    and re-render byte-identically on every show.
+    for (int cycle = 0; cycle < 10; ++cycle) {
+        renderer.releaseDeviceMemory();
+        renderer.setOutput(nullptr);
+        output.reset();
+        device->waitUntilIdle();
+        device->imageMemory().trimEmptySlabs();
+
+        const auto hiddenStats = device->imageMemory().stats();
+        CHECK_EQUAL(hiddenStats.activeSuballocations, 0u);
+        CHECK_EQUAL(hiddenStats.activeSuballocatedBytes, 0u);
+        CHECK_EQUAL(hiddenStats.dedicatedAllocations, 0u);
+        CHECK_EQUAL(hiddenStats.dedicatedBytes, 0u);
+        CHECK_EQUAL(hiddenStats.slabCount, 0u);
+        CHECK_EQUAL(hiddenStats.slabBytes, 0u);
+
+        output = std::make_shared<OffscreenOutput>(*device, 128, 128);
+        renderer.setOutput(output);
+        CHECK(renderer.renderIfNeeded());
+        const auto reattached = iprtest::readImageLevel(*device, *output->image());
+        CHECK(reattached.has_value());
+        CHECK(reattached->bytes == baselineReadback->bytes);
+    }
+    CHECK_EQUAL(device->validationIssueCount(), 0u);
+}
+
 } // namespace
 
 int main() {
@@ -1889,5 +1996,6 @@ int main() {
         {"GlassMarginsStayCleanAcrossScroll", testGlassMarginsStayCleanAcrossScroll},
         {"GlassOverTransparencyLeavesItsFill", testGlassOverTransparencyLeavesItsFill},
         {"ReleasedDeviceMemoryIsRebuilt", testReleasedDeviceMemoryIsRebuilt},
+        {"TrimTransientAndDetachReleasesAllRendererVRAM", testTrimTransientAndDetachReleasesAllRendererVRAM},
     });
 }

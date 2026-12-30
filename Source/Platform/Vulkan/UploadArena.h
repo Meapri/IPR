@@ -43,6 +43,11 @@ public:
     BufferAllocation allocate(size_t size, size_t alignment) {
         return allocate(nullptr, size, alignment);
     }
+    /// Allocates `max(dataSize, paddedSize)` bytes aligned to `alignment`, copying `dataSize` bytes
+    /// and zeroing only any trailing padding bytes (avoiding double-writes to WC host-visible memory).
+    BufferAllocation allocateZeroPadded(const void *data, size_t dataSize, size_t paddedSize, size_t alignment);
+    /// Returns a per-frame cached zero-initialized slice of `size` bytes aligned to `alignment`.
+    BufferAllocation allocateZeroed(size_t size, size_t alignment);
 
     /// Retires chunks touched since the previous `endFrame()` behind the latest submission fence.
     void endFrame();
@@ -74,7 +79,14 @@ private:
     bool hostVisible_ = true;
     uint64_t allocationsSinceReset_ = 0;
 
+    struct CachedZeroSlice {
+        size_t size = 0;
+        size_t alignment = 0;
+        BufferAllocation allocation{};
+    };
+
     std::vector<Chunk> activeChunks_;
+    std::vector<CachedZeroSlice> zeroSlices_;
     struct PoolState {
         bool alive = true;
         std::vector<Chunk> freeChunks;

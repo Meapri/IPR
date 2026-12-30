@@ -489,13 +489,12 @@ bool CornerMaskPipelines::recordCopy(
         draw.vertices.size() * sizeof(rendering::CornerMaskVertex),
         4
     );
-    const size_t paddedIndexBytes = (indices.size() * sizeof(uint16_t) + 3) & ~size_t{3};
-    const BufferAllocation indexData = uploads.allocate(paddedIndexBytes, 4);
+    const size_t rawIndexBytes = indices.size() * sizeof(uint16_t);
+    const size_t paddedIndexBytes = (rawIndexBytes + 3) & ~size_t{3};
+    const BufferAllocation indexData = uploads.allocateZeroPadded(indices.data(), rawIndexBytes, paddedIndexBytes, 4);
     if (!parameterData || !vertexData || !indexData) {
         return false;
     }
-    std::memset(indexData.mapped, 0, paddedIndexBytes);
-    std::memcpy(indexData.mapped, indices.data(), indices.size() * sizeof(uint16_t));
 
     encoder.markUsesCornerMaskAttachment(operation);
     const uint32_t indexCount = static_cast<uint32_t>(indices.size());
@@ -558,13 +557,12 @@ bool CornerMaskPipelines::recordRestore(
         draw.vertices.size() * sizeof(rendering::CornerMaskVertex),
         4
     );
-    const size_t paddedIndexBytes = (indices.size() * sizeof(uint16_t) + 3) & ~size_t{3};
-    const BufferAllocation indexData = uploads.allocate(paddedIndexBytes, 4);
+    const size_t rawIndexBytes = indices.size() * sizeof(uint16_t);
+    const size_t paddedIndexBytes = (rawIndexBytes + 3) & ~size_t{3};
+    const BufferAllocation indexData = uploads.allocateZeroPadded(indices.data(), rawIndexBytes, paddedIndexBytes, 4);
     if (!parameterData || !vertexData || !indexData) {
         return false;
     }
-    std::memset(indexData.mapped, 0, paddedIndexBytes);
-    std::memcpy(indexData.mapped, indices.data(), indices.size() * sizeof(uint16_t));
     const uint32_t indexCount = static_cast<uint32_t>(indices.size());
 
     if (draw.restore == rendering::CornerMaskRestore::attachment) {

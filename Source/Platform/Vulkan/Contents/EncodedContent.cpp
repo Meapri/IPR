@@ -40,12 +40,15 @@ bool EncodedContent::encode(
     BufferAllocation parameterCopy;
     if (draw.parameters && !draw.parameters->empty()) {
         const size_t size = (draw.parameters->size() + 15) / 16 * 16;
-        parameterCopy = uploads.allocate(size, std::max<uint32_t>(offsetAlignment, 16u));
+        parameterCopy = uploads.allocateZeroPadded(
+            draw.parameters->data(),
+            draw.parameters->size(),
+            size,
+            std::max<uint32_t>(offsetAlignment, 16u)
+        );
         if (!parameterCopy) {
             return false;
         }
-        std::memset(parameterCopy.mapped, 0, parameterCopy.size);
-        std::memcpy(parameterCopy.mapped, draw.parameters->data(), draw.parameters->size());
     }
     encoderGate_.reset();
     const size_t operation = encoder.beginDraw({

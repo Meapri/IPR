@@ -12,11 +12,19 @@ namespace ipr::vulkan {
 namespace {
 
 constexpr VkDeviceSize kMinimumImageAlignment = 4096;
-constexpr VkDeviceSize kInitialSlabSize = 8u * 1024u * 1024u;
-constexpr VkDeviceSize kDefaultSlabSize = 16u * 1024u * 1024u;
-constexpr VkDeviceSize kSlabSizeStep = 4u * 1024u * 1024u;
+// Separate tiny persistent textures (1x1 placeholders, 64x64 noise, 256x1 gradient LUTs, small icons)
+// from larger render targets so a tiny image on an always-visible surface can never pin a 4-16 MiB
+// render-target slab after panels hide.
+constexpr VkDeviceSize kSmallAllocationLimit = 256u * 1024u;
+constexpr VkDeviceSize kSmallInitialSlabSize = 2u * 1024u * 1024u;
+constexpr VkDeviceSize kSmallDefaultSlabSize = 2u * 1024u * 1024u;
+constexpr VkDeviceSize kSmallSlabSizeStep = 2u * 1024u * 1024u;
+constexpr VkDeviceSize kLargeInitialSlabSize = 8u * 1024u * 1024u;
+constexpr VkDeviceSize kLargeDefaultSlabSize = 8u * 1024u * 1024u;
+constexpr VkDeviceSize kLargeSlabSizeStep = 4u * 1024u * 1024u;
 constexpr VkDeviceSize kMaxSuballocatedSize = 8u * 1024u * 1024u;
-constexpr VkDeviceSize kMaxWarmEmptyBytesPerType = 64u * 1024u * 1024u;
+constexpr VkDeviceSize kMaxWarmEmptySmallBytesPerType = 2u * 1024u * 1024u;
+constexpr VkDeviceSize kMaxWarmEmptyLargeBytesPerType = 16u * 1024u * 1024u;
 constexpr VkMemoryPropertyFlags kUnsupportedMemoryFlags =
     VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD;
 
@@ -63,6 +71,8 @@ void ImageMemoryAllocator::destroy() {
         }
     }
     slabs_.clear();
+    dedicatedAllocations_ = 0;
+    dedicatedBytes_ = 0;
     device_ = VK_NULL_HANDLE;
 }
 
@@ -83,10 +93,29 @@ void ImageMemoryAllocator::trimEmptySlabs() {
     }
 }
 
+ImageMemoryAllocator::Stats ImageMemoryAllocator::stats() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Stats result;
+    result.slabCount = slabs_.size();
+    result.dedicatedAllocations = dedicatedAllocations_;
+    result.dedicatedBytes = dedicatedBytes_;
+    for (const Slab &slab : slabs_) {
+        result.slabBytes += slab.size;
+        result.activeSuballocatedBytes += slab.activeBytes;
+        result.activeSuballocations += slab.activeAllocations;
+        if (slab.activeAllocations == 0) {
+            ++result.emptySlabCount;
+            result.emptySlabBytes += slab.size;
+        }
+    }
+    return result;
+}
+
 bool ImageMemoryAllocator::trySuballocateFromSlabs(
     const VkMemoryRequirements &requirements,
     VkMemoryPropertyFlags flags,
     VkDeviceSize alignment,
+    bool smallClass,
     ImageMemoryAllocation &outAllocation
 ) {
     Slab *bestSlab = nullptr;
@@ -95,7 +124,8 @@ bool ImageMemoryAllocator::trySuballocateFromSlabs(
     VkDeviceSize bestWaste = std::numeric_limits<VkDeviceSize>::max();
 
     for (Slab &slab : slabs_) {
-        if (!memoryTypeEligible(properties_, slab.memoryTypeIndex, requirements.memoryTypeBits, flags)) {
+        if (slab.smallClass != smallClass ||
+            !memoryTypeEligible(properties_, slab.memoryTypeIndex, requirements.memoryTypeBits, flags)) {
             continue;
         }
         for (size_t index = 0; index < slab.freeRanges.size(); ++index) {
@@ -143,6 +173,7 @@ bool ImageMemoryAllocator::trySuballocateFromSlabs(
     }
 
     ++bestSlab->activeAllocations;
+    bestSlab->activeBytes += requirements.size;
     outAllocation.memory = bestSlab->memory;
     outAllocation.offset = bestAlignedOffset;
     outAllocation.size = requirements.size;
@@ -158,7 +189,9 @@ VkResult ImageMemoryAllocator::allocateFromMemoryTypes(
     bool dedicated,
     ImageMemoryAllocation &outAllocation
 ) {
-    if (!dedicated && trySuballocateFromSlabs(requirements, flags, alignment, outAllocation)) {
+    const bool suballocate = !dedicated && requirements.size <= kMaxSuballocatedSize;
+    const bool smallClass = requirements.size <= kSmallAllocationLimit;
+    if (suballocate && trySuballocateFromSlabs(requirements, flags, alignment, smallClass, outAllocation)) {
         return VK_SUCCESS;
     }
 
@@ -174,26 +207,26 @@ VkResult ImageMemoryAllocator::allocateFromMemoryTypes(
             continue;
         }
 
-        if (!dedicated) {
-            VkDeviceSize slabSize = requirements.size;
-            if (requirements.size <= kMaxSuballocatedSize) {
-                bool hasExistingSlab = false;
-                for (const Slab &slab : slabs_) {
-                    if (slab.memoryTypeIndex == typeIndex) {
-                        hasExistingSlab = true;
-                        break;
-                    }
+        if (suballocate) {
+            bool hasExistingSlab = false;
+            for (const Slab &slab : slabs_) {
+                if (slab.memoryTypeIndex == typeIndex && slab.smallClass == smallClass) {
+                    hasExistingSlab = true;
+                    break;
                 }
-                const VkDeviceSize baseSlabSize = hasExistingSlab ? kDefaultSlabSize : kInitialSlabSize;
-                slabSize = std::max(baseSlabSize, alignUp(requirements.size, kSlabSizeStep));
-                slabSize = std::min(slabSize, kDefaultSlabSize);
-                if (heapSize > 0) {
-                    const VkDeviceSize heapCap = std::max(requirements.size, heapSize / 8u);
-                    slabSize = std::min(slabSize, heapCap);
-                }
-                if (slabSize < requirements.size) {
-                    slabSize = requirements.size;
-                }
+            }
+            const VkDeviceSize initialSlabSize = smallClass ? kSmallInitialSlabSize : kLargeInitialSlabSize;
+            const VkDeviceSize defaultSlabSize = smallClass ? kSmallDefaultSlabSize : kLargeDefaultSlabSize;
+            const VkDeviceSize slabStep = smallClass ? kSmallSlabSizeStep : kLargeSlabSizeStep;
+            const VkDeviceSize baseSlabSize = hasExistingSlab ? defaultSlabSize : initialSlabSize;
+            VkDeviceSize slabSize = std::max(baseSlabSize, alignUp(requirements.size, slabStep));
+            slabSize = std::min(slabSize, defaultSlabSize);
+            if (heapSize > 0) {
+                const VkDeviceSize heapCap = std::max(requirements.size, heapSize / 8u);
+                slabSize = std::min(slabSize, heapCap);
+            }
+            if (slabSize < requirements.size) {
+                slabSize = requirements.size;
             }
 
             VkMemoryAllocateInfo slabInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -207,7 +240,9 @@ VkResult ImageMemoryAllocator::allocateFromMemoryTypes(
                 slab.memoryTypeIndex = typeIndex;
                 slab.memory = slabMemory;
                 slab.size = slabSize;
+                slab.activeBytes = requirements.size;
                 slab.activeAllocations = 1;
+                slab.smallClass = smallClass;
                 if (slabSize > requirements.size) {
                     slab.freeRanges.push_back({requirements.size, slabSize - requirements.size});
                 }
@@ -234,6 +269,8 @@ VkResult ImageMemoryAllocator::allocateFromMemoryTypes(
         VkDeviceMemory dedicatedMemory = VK_NULL_HANDLE;
         lastResult = vkAllocateMemory(device_, &allocInfo, nullptr, &dedicatedMemory);
         if (lastResult == VK_SUCCESS) {
+            ++dedicatedAllocations_;
+            dedicatedBytes_ += requirements.size;
             outAllocation.memory = dedicatedMemory;
             outAllocation.offset = 0;
             outAllocation.size = requirements.size;
@@ -295,6 +332,10 @@ void ImageMemoryAllocator::free(const ImageMemoryAllocation &allocation) {
         return;
     }
     if (allocation.slabId == 0) {
+        if (dedicatedAllocations_ > 0) {
+            --dedicatedAllocations_;
+        }
+        dedicatedBytes_ = dedicatedBytes_ >= allocation.size ? (dedicatedBytes_ - allocation.size) : 0;
         vkFreeMemory(device_, allocation.memory, nullptr);
         return;
     }
@@ -335,21 +376,28 @@ void ImageMemoryAllocator::free(const ImageMemoryAllocation &allocation) {
     if (slab.activeAllocations > 0) {
         --slab.activeAllocations;
     }
+    slab.activeBytes = slab.activeBytes >= allocation.size ? (slab.activeBytes - allocation.size) : 0;
     if (slab.activeAllocations == 0) {
         slab.lastFreedTick = ++freeTick_;
         const uint32_t memoryType = slab.memoryTypeIndex;
+        const bool smallClass = slab.smallClass;
+        const VkDeviceSize maxWarmEmpty = smallClass
+            ? kMaxWarmEmptySmallBytesPerType
+            : kMaxWarmEmptyLargeBytesPerType;
         VkDeviceSize emptyBytes = 0;
         for (const Slab &other : slabs_) {
-            if (other.memoryTypeIndex == memoryType && other.activeAllocations == 0) {
+            if (other.memoryTypeIndex == memoryType && other.smallClass == smallClass &&
+                other.activeAllocations == 0) {
                 emptyBytes += other.size;
             }
         }
-        // Retain a bounded LRU reserve of empty slabs per memory type to avoid kernel allocation
-        // stalls across repeated transitions, while returning older excess slabs immediately.
-        while (emptyBytes > kMaxWarmEmptyBytesPerType) {
+        // Retain a bounded LRU reserve of empty slabs per memory type and size class to avoid kernel
+        // allocation stalls across repeated transitions, while returning older excess slabs immediately.
+        while (emptyBytes > maxWarmEmpty) {
             auto oldest = slabs_.end();
             for (auto it = slabs_.begin(); it != slabs_.end(); ++it) {
-                if (it->memoryTypeIndex == memoryType && it->activeAllocations == 0) {
+                if (it->memoryTypeIndex == memoryType && it->smallClass == smallClass &&
+                    it->activeAllocations == 0) {
                     if (oldest == slabs_.end() || it->lastFreedTick < oldest->lastFreedTick) {
                         oldest = it;
                     }

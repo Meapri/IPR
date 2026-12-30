@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace ipr::vulkan {
@@ -104,6 +105,19 @@ public:
         (void)region;
         (void)pixels;
         return false;
+    }
+
+    /// Optional zero-copy view of top-down premultiplied BGRA8 pixels (`width * height * 4` bytes)
+    /// when the rasterizer already retains a cached bitmap, avoiding a temporary CPU copy before staging.
+    virtual std::span<const uint8_t> rasterizedPixelsView(
+        size_t width,
+        size_t height,
+        const std::optional<Rect> &region
+    ) {
+        (void)width;
+        (void)height;
+        (void)region;
+        return {};
     }
 
     /// GPU path-field preparation at `renderScale` for shape contents.

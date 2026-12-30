@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace ipr::vulkan {
@@ -145,7 +146,62 @@ public:
     void endFrame();
     void purge();
 
+    uint64_t allocationsAndReset() {
+        const uint64_t count = allocationsSinceReset_;
+        allocationsSinceReset_ = 0;
+        return count;
+    }
+
+    uint64_t cacheHitsAndReset() {
+        const uint64_t count = cacheHitsSinceReset_;
+        cacheHitsSinceReset_ = 0;
+        return count;
+    }
+
 private:
+    struct SingleImageKey {
+        VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+        uint32_t binding = 0;
+        VkDescriptorType type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        VkImageView imageView = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkImageLayout imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        bool operator==(const SingleImageKey &) const = default;
+    };
+
+    struct SingleImageKeyHash {
+        size_t operator()(const SingleImageKey &key) const noexcept {
+            size_t h = std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(key.layout));
+            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(key.imageView)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(key.sampler)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= (static_cast<size_t>(key.binding) << 8) ^ (static_cast<size_t>(key.type) << 4) ^ static_cast<size_t>(key.imageLayout);
+            return h;
+        }
+    };
+
+    struct SingleBufferKey {
+        VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+        uint32_t binding = 0;
+        VkDescriptorType type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceSize offset = 0;
+        VkDeviceSize range = 0;
+
+        bool operator==(const SingleBufferKey &) const = default;
+    };
+
+    struct SingleBufferKeyHash {
+        size_t operator()(const SingleBufferKey &key) const noexcept {
+            size_t h = std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(key.layout));
+            h ^= std::hash<uint64_t>{}(reinterpret_cast<uint64_t>(key.buffer)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= std::hash<uint64_t>{}(static_cast<uint64_t>(key.offset)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= std::hash<uint64_t>{}(static_cast<uint64_t>(key.range)) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            h ^= (static_cast<size_t>(key.binding) << 4) ^ static_cast<size_t>(key.type);
+            return h;
+        }
+    };
+
     VkDescriptorPool createPool();
 
     struct PoolState {
@@ -156,6 +212,10 @@ private:
     Device &device_;
     std::vector<VkDescriptorPool> activePools_;
     std::shared_ptr<PoolState> poolState_;
+    std::unordered_map<SingleImageKey, VkDescriptorSet, SingleImageKeyHash> singleImageCache_;
+    std::unordered_map<SingleBufferKey, VkDescriptorSet, SingleBufferKeyHash> singleBufferCache_;
+    uint64_t allocationsSinceReset_ = 0;
+    uint64_t cacheHitsSinceReset_ = 0;
 };
 
 } // namespace ipr::vulkan

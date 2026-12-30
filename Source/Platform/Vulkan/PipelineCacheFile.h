@@ -17,6 +17,9 @@ namespace ipr::vulkan {
 /// whose applications own their cache directory.
 std::string defaultPipelineCachePath();
 
+/// Fast 64-bit content hash for detecting unchanged pipeline cache blobs without redundant disk writes.
+uint64_t pipelineCacheBlobHash(std::span<const uint8_t> data);
+
 /// Whether `data` starts with the `VkPipelineCacheHeaderVersionOne` this device and driver wrote.
 bool pipelineCacheMatchesDevice(std::span<const uint8_t> data, const VkPhysicalDeviceProperties &properties);
 

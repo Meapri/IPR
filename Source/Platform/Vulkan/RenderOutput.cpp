@@ -297,6 +297,7 @@ void WindowOutput::detachSurface() {
         IPR_TRACE("VulkanSwapchain", "Surface detached");
         notifyChange(Change::Detached);
     }
+    device_.imageMemory().trimEmptySlabs();
 }
 
 void WindowOutput::resize(int32_t width, int32_t height) {

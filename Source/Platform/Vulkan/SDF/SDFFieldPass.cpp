@@ -62,15 +62,12 @@ std::vector<uint8_t> bytesOf(const Data &data) {
 
 BufferAllocation upload(BlurContext &context, const void *bytes, size_t size) {
     const size_t alignedSize = (size + 15) & ~size_t{15};
-    const BufferAllocation allocation = context.uploads.allocate(
+    return context.uploads.allocateZeroPadded(
+        bytes,
+        size,
         alignedSize,
         context.device.capabilities().minStorageBufferOffsetAlignment
     );
-    if (allocation) {
-        std::memset(allocation.mapped, 0, allocation.size);
-        std::memcpy(allocation.mapped, bytes, size);
-    }
-    return allocation;
 }
 
 bool createSingleSetLayout(

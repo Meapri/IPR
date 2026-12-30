@@ -12,6 +12,7 @@
 #include "Vulkan/MipmapGenerator.h"
 #include "Vulkan/SurfaceTable.h"
 #include <vulkan/vulkan.h>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -185,6 +186,8 @@ public:
     bool encodeAll(const char *occasion);
     void finishFrame(bool transitionToPresentLayout);
     void discard();
+    /// Releases transient auxiliary attachment images while keeping compiled render passes warm.
+    void releaseTransientResources();
 
     static void transitionImageLevels(
         VkCommandBuffer commandBuffer,
@@ -260,6 +263,33 @@ private:
         }
     };
 
+    struct BarrierBatch {
+        static constexpr size_t kInlineCapacity = 16;
+        std::array<VkImageMemoryBarrier, kInlineCapacity> inlineBarriers{};
+        size_t inlineCount = 0;
+        std::vector<VkImageMemoryBarrier> overflow;
+
+        void push_back(const VkImageMemoryBarrier &barrier) {
+            if (overflow.empty() && inlineCount < kInlineCapacity) {
+                inlineBarriers[inlineCount++] = barrier;
+                return;
+            }
+            if (overflow.empty()) {
+                overflow.reserve(kInlineCapacity * 2);
+                overflow.insert(overflow.end(), inlineBarriers.begin(), inlineBarriers.begin() + static_cast<ptrdiff_t>(inlineCount));
+            }
+            overflow.push_back(barrier);
+        }
+
+        bool empty() const { return inlineCount == 0 && overflow.empty(); }
+        uint32_t size() const {
+            return overflow.empty() ? static_cast<uint32_t>(inlineCount) : static_cast<uint32_t>(overflow.size());
+        }
+        const VkImageMemoryBarrier *data() const {
+            return overflow.empty() ? inlineBarriers.data() : overflow.data();
+        }
+    };
+
     VkRenderPass renderPass(
         VkFormat format,
         VkAttachmentLoadOp loadOp,
@@ -274,7 +304,7 @@ private:
         const rendering::ResourceTransition &transition,
         rendering::FrameOperationKind passKind,
         RenderPassMode passMode,
-        std::vector<VkImageMemoryBarrier> &barriers,
+        BarrierBatch &barriers,
         VkPipelineStageFlags &srcStageMask,
         VkPipelineStageFlags &dstStageMask
     );

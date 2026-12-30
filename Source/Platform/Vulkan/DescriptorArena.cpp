@@ -57,6 +57,30 @@ VkDescriptorSet DescriptorArena::allocate(
         return VK_NULL_HANDLE;
     }
 
+    // Deduplicate immutable single-binding descriptor sets within the current frame so repeated
+    // solid-color, atlas, and empty-clip bindings avoid redundant vkAllocate/vkUpdateDescriptorSets.
+    if (bindings.size() == 1) {
+        const DescriptorBinding &entry = bindings[0];
+        if (entry.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+            entry.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+            entry.type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+            const SingleImageKey key{layout, entry.binding, entry.type, entry.imageView, entry.sampler, entry.imageLayout};
+            const auto found = singleImageCache_.find(key);
+            if (found != singleImageCache_.end()) {
+                ++cacheHitsSinceReset_;
+                return found->second;
+            }
+        } else if (entry.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                   entry.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+            const SingleBufferKey key{layout, entry.binding, entry.type, entry.buffer, entry.offset, entry.range};
+            const auto found = singleBufferCache_.find(key);
+            if (found != singleBufferCache_.end()) {
+                ++cacheHitsSinceReset_;
+                return found->second;
+            }
+        }
+    }
+
     auto tryAllocateFrom = [&](VkDescriptorPool pool) -> VkDescriptorSet {
         VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         allocInfo.descriptorPool = pool;
@@ -140,10 +164,31 @@ VkDescriptorSet DescriptorArena::allocate(
         );
     }
 
+    ++allocationsSinceReset_;
+    if (bindings.size() == 1) {
+        const DescriptorBinding &entry = bindings[0];
+        if (entry.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+            entry.type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+            entry.type == VK_DESCRIPTOR_TYPE_SAMPLER) {
+            singleImageCache_.emplace(
+                SingleImageKey{layout, entry.binding, entry.type, entry.imageView, entry.sampler, entry.imageLayout},
+                descriptorSet
+            );
+        } else if (entry.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                   entry.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+            singleBufferCache_.emplace(
+                SingleBufferKey{layout, entry.binding, entry.type, entry.buffer, entry.offset, entry.range},
+                descriptorSet
+            );
+        }
+    }
+
     return descriptorSet;
 }
 
 void DescriptorArena::endFrame() {
+    singleImageCache_.clear();
+    singleBufferCache_.clear();
     if (activePools_.empty()) {
         return;
     }
@@ -168,6 +213,8 @@ void DescriptorArena::endFrame() {
 }
 
 void DescriptorArena::purge() {
+    singleImageCache_.clear();
+    singleBufferCache_.clear();
     VkDevice vkDevice = device_.device();
     std::vector<VkDescriptorPool> all = std::move(activePools_);
     activePools_.clear();

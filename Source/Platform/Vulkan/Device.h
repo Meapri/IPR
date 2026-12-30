@@ -187,9 +187,10 @@ private:
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
     std::string pipelineCachePath_;
-    /// The serialized size at the last load or save. Entries are only ever added, so a different
-    /// size means there is something to save.
+    VkPhysicalDeviceProperties physicalDeviceProperties_{};
+    /// The serialized size and content hash at the last load or save, used to skip redundant disk writes.
     size_t savedPipelineCacheBytes_ = 0;
+    uint64_t savedPipelineCacheHash_ = 0;
     bool loadedPipelineCache_ = false;
     VkPhysicalDeviceMemoryProperties memoryProperties_{};
     DeviceCapabilities capabilities_{};

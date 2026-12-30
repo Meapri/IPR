@@ -37,12 +37,7 @@ static_assert(sizeof(BackdropCopyUniforms) == 96, "std430 layout of BackdropCopy
 
 BufferAllocation uploadAligned(UploadArena &uploads, uint32_t alignment, const void *bytes, size_t size) {
     const size_t alignedSize = (size + 15) & ~size_t{15};
-    const BufferAllocation allocation = uploads.allocate(alignedSize, alignment);
-    if (allocation) {
-        std::memset(allocation.mapped, 0, allocation.size);
-        std::memcpy(allocation.mapped, bytes, size);
-    }
-    return allocation;
+    return uploads.allocateZeroPadded(bytes, size, alignedSize, alignment);
 }
 
 } // namespace

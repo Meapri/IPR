@@ -36,9 +36,21 @@ public:
     ImageMemoryAllocator(const ImageMemoryAllocator &) = delete;
     ImageMemoryAllocator &operator=(const ImageMemoryAllocator &) = delete;
 
+    struct Stats {
+        size_t slabCount = 0;
+        size_t emptySlabCount = 0;
+        VkDeviceSize slabBytes = 0;
+        VkDeviceSize emptySlabBytes = 0;
+        VkDeviceSize activeSuballocatedBytes = 0;
+        size_t activeSuballocations = 0;
+        VkDeviceSize dedicatedBytes = 0;
+        size_t dedicatedAllocations = 0;
+    };
+
     void initialize(VkDevice device, const VkPhysicalDeviceMemoryProperties &properties);
     void destroy();
     void trimEmptySlabs();
+    Stats stats() const;
 
     VkResult allocate(
         const VkMemoryRequirements &requirements,
@@ -61,8 +73,10 @@ private:
         uint32_t memoryTypeIndex = 0;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
+        VkDeviceSize activeBytes = 0;
         size_t activeAllocations = 0;
         uint64_t lastFreedTick = 0;
+        bool smallClass = false;
         std::vector<FreeRange> freeRanges;
     };
 
@@ -70,6 +84,7 @@ private:
         const VkMemoryRequirements &requirements,
         VkMemoryPropertyFlags flags,
         VkDeviceSize alignment,
+        bool smallClass,
         ImageMemoryAllocation &outAllocation
     );
 
@@ -83,10 +98,12 @@ private:
 
     VkDevice device_ = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties properties_{};
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::vector<Slab> slabs_;
     uint32_t nextSlabId_ = 1;
     uint64_t freeTick_ = 0;
+    size_t dedicatedAllocations_ = 0;
+    VkDeviceSize dedicatedBytes_ = 0;
 };
 
 } // namespace ipr::vulkan

@@ -1908,6 +1908,26 @@ private:
 
         if (target->format() == VK_FORMAT_B8G8R8A8_UNORM ||
             target->format() == VK_FORMAT_R8G8B8A8_UNORM) {
+            if (target->format() == VK_FORMAT_B8G8R8A8_UNORM) {
+                const std::span<const uint8_t> view = content.rasterizedPixelsView(width, height, item.region);
+                if (view.size() >= size_t(width) * size_t(height) * 4) {
+                    auto staged = renderer_.staging_.stage(
+                        view.data(),
+                        width,
+                        height,
+                        4,
+                        item.target,
+                        x,
+                        y,
+                        0
+                    );
+                    if (!staged) {
+                        return false;
+                    }
+                    copies.push_back(std::move(*staged));
+                    return true;
+                }
+            }
             pixels.clear();
             if (content.rasterizePixels(width, height, item.region, pixels)) {
                 if (target->format() == VK_FORMAT_R8G8B8A8_UNORM) {
@@ -2054,6 +2074,11 @@ public:
             return false;
         }
         return true;
+    }
+
+    void releaseTransientResources() {
+        lookupSurface_.reset();
+        lookupImage_.reset();
     }
 
 private:
@@ -2441,36 +2466,60 @@ bool LayerRenderer::prepare(VkFormat format) {
 
 void LayerRenderer::releaseTransientResources() {
     frameBuilder_.discardBackdropBuffers();
-    pool_.purge();
     frameTarget_.reset();
     frameTargetImage_.reset();
     logicalTargetSurface_.reset();
     logicalTargetImage_.reset();
+    encoder_.releaseTransientResources();
     frameBuilder_.rasterCache().clear();
-    frameBuilder_.sdfSurfaceCache().collect(true);
+    frameBuilder_.sdfSurfaceCache().clear();
     frameBuilder_.discardShadowResources(true);
     for (auto &[content, entry] : rasterizers_) {
         if (entry) {
             entry->releaseTransientResources();
         }
     }
+    pool_.purge();
     setNeedsRedraw();
 }
 
-void LayerRenderer::releaseDeviceMemory() {
-    // Completed submissions return what they retired before the pool is emptied.
+void LayerRenderer::trimTransientResources() {
+    if (!device_) {
+        return;
+    }
+    // Drain in-flight submissions so retired images/buffers return before purging pools and slabs.
     device_->waitUntilIdle();
     releaseTransientResources();
+    backdropLuma_.releaseTransientResources();
+    retiredPersistentSurfaces_.clear();
+    surfaces_.endFrame();
+    uploads_.purge();
+    scratch_.purge();
+    descriptors_.purge();
+    device_->waitUntilIdle();
+    device_->imageMemory().trimEmptySlabs();
+}
+
+void LayerRenderer::releaseDeviceMemory() {
+    if (!device_) {
+        return;
+    }
+    trimTransientResources();
     rootLayerDidChange();
+    frameBuilder_.discardOutputResults();
+    frameBuilder_.discardGradientResources();
+    frameBuilder_.discardColorMapResources();
+    if (shadows_) {
+        shadows_->releaseTransientResources();
+    }
+    composites_.releaseTransientResources();
+    filterPasses_.clear();
     lastLogicalOutputImage_.reset();
     errorSurface_.reset();
     errorImage_.reset();
     transparentSurfaces_.clear();
     zeroTiles_.clear();
-    retiredPersistentSurfaces_.clear();
     surfaces_.endFrame();
-    uploads_.purge();
-    scratch_.purge();
     device_->waitUntilIdle();
     device_->imageMemory().trimEmptySlabs();
     device_->savePipelineCache();

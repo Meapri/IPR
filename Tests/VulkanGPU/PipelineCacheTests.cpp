@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace ipr::vulkan;
@@ -129,6 +130,36 @@ void testEmptyPathKeepsTheCacheInMemory() {
     require(device->pipelineCache() != VK_NULL_HANDLE, "pipelines are still cached in memory");
 }
 
+void testIdenticalCacheMergeSkipsRedundantDiskWrite() {
+    TemporaryDirectory directory;
+    const std::string path = directory.path / "pipelines.cache";
+    // Two cold devices compile the exact same pipelines; the second save merges with disk, finds
+    // the resulting blob identical, and must skip the temp-file write+rename (preserving the inode).
+    auto first = makeDevice(path);
+    auto second = makeDevice(path);
+    {
+        LayerRenderer renderer(first);
+        require(renderer.prepare(VK_FORMAT_B8G8R8A8_UNORM), "first device prepares pipelines");
+    }
+    struct stat beforeStat{};
+    require(::stat(path.c_str(), &beforeStat) == 0, "cache file exists after first save");
+    const auto beforeBytes = contents(path);
+    const uint64_t hashA = pipelineCacheBlobHash(beforeBytes);
+    auto mutated = beforeBytes;
+    mutated.back() ^= 0x01;
+    require(hashA != pipelineCacheBlobHash(mutated), "blob hash changes when any byte changes");
+
+    {
+        LayerRenderer renderer(second);
+        require(renderer.prepare(VK_FORMAT_B8G8R8A8_UNORM), "second device prepares identical pipelines");
+    }
+    second.reset();
+    struct stat afterStat{};
+    require(::stat(path.c_str(), &afterStat) == 0, "cache file still exists");
+    require(beforeStat.st_ino == afterStat.st_ino, "identical merged blob skips atomic rewrite");
+    require(contents(path) == beforeBytes, "cache file contents are unchanged");
+}
+
 } // namespace
 
 int main() {
@@ -137,5 +168,6 @@ int main() {
         {"UnusableFilesAreReplaced", testUnusableFilesAreReplaced},
         {"ProcessesMergeTheirPipelines", testProcessesMergeTheirPipelines},
         {"EmptyPathKeepsTheCacheInMemory", testEmptyPathKeepsTheCacheInMemory},
+        {"IdenticalCacheMergeSkipsRedundantDiskWrite", testIdenticalCacheMergeSkipsRedundantDiskWrite},
     });
 }

@@ -209,6 +209,27 @@ public:
         return pixels.size() >= width * height * 4;
     }
 
+    std::span<const uint8_t> rasterizedPixelsView(
+        size_t width,
+        size_t height,
+        const std::optional<Rect> &region
+    ) override {
+        refreshRevision();
+        if (region || width == 0 || height == 0 || !content_.source()) {
+            return {};
+        }
+        const Size sourceSize = content_.source()->pixelSize();
+        if (sourceSize.width <= 0 || sourceSize.height <= 0) {
+            return {};
+        }
+        if (!makeNativeBitmap(width, height) || nativeBitmap_.size() < width * height * 4) {
+            opaque_ = false;
+            return {};
+        }
+        opaque_ = nativeBitmapOpaque_;
+        return std::span<const uint8_t>(nativeBitmap_.data(), width * height * 4);
+    }
+
     rendering::SurfaceRef standaloneSurface(Size targetPixelSize, ContentContext &context) override {
         refreshRevision();
         if (!content_.source()) {

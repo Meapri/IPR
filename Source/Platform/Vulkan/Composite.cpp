@@ -1111,6 +1111,11 @@ VkSampler CompositePipelines::nearestSampler() const {
     return device_.sampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_MIPMAP_MODE_NEAREST, true);
 }
 
+void CompositePipelines::releaseTransientResources() {
+    transparent_.reset();
+    gradientNoise_.reset();
+}
+
 VkImageView CompositePipelines::gradientNoiseView() {
     if (!gradientNoise_) {
         using rendering::kGradientNoiseWidth;
@@ -1304,7 +1309,14 @@ PreparedCompositeRun prepareCompositeRun(
         ? Size{static_cast<double>(run.scissorWidth), static_cast<double>(run.scissorHeight)}
         : run.targetPixelSize;
 
+    size_t totalInstances = 0;
+    for (const rendering::CompositeBatch &batch : batches) {
+        totalInstances += batch.items.size();
+    }
+    draw->batches.reserve(batches.size());
+    prepared.reads.reserve(batches.size());
     std::vector<CompositeInstanceData> instances;
+    instances.reserve(totalInstances);
     std::vector<RoundedClipData> clips;
 
     for (const rendering::CompositeBatch &batch : batches) {
@@ -1419,7 +1431,9 @@ PreparedCompositeRun prepareCompositeRun(
             );
             for (size_t index = 0; encoded && index < effectDraws.size(); ++index) {
                 const SDFEffectOperationData &operation = operations[index];
-                const BufferAllocation uniformData = uploads.allocate(
+                const BufferAllocation uniformData = uploads.allocateZeroPadded(
+                    operation.uniforms.data(),
+                    operation.uniforms.size(),
                     alignUp(operation.uniforms.size(), 16),
                     storageOffsetAlignment
                 );
@@ -1427,8 +1441,6 @@ PreparedCompositeRun prepareCompositeRun(
                     encoded = false;
                     break;
                 }
-                std::memset(uniformData.mapped, 0, uniformData.size);
-                std::memcpy(uniformData.mapped, operation.uniforms.data(), operation.uniforms.size());
                 effectDraws[index].source = descriptors.allocate(
                     pipelines.sdfEffectLayout(operation.kind),
                     {
@@ -1629,18 +1641,18 @@ PreparedCompositeRun prepareCompositeRun(
                     shadow->vertices.size() * sizeof(rendering::ShadowVertex),
                     4
                 );
-                const size_t indexBytes = (shadow->indices.size() * sizeof(uint16_t) + 3) & ~size_t{3};
-                batchDraw.meshIndices = uploads.allocate(indexBytes, 4);
+                const size_t rawIndexBytes = shadow->indices.size() * sizeof(uint16_t);
+                const size_t indexBytes = (rawIndexBytes + 3) & ~size_t{3};
+                batchDraw.meshIndices = uploads.allocateZeroPadded(
+                    shadow->indices.data(),
+                    rawIndexBytes,
+                    indexBytes,
+                    4
+                );
                 if (!batchDraw.meshVertices || !batchDraw.meshIndices) {
                     ++prepared.unsupportedBatches;
                     continue;
                 }
-                std::memset(batchDraw.meshIndices.mapped, 0, indexBytes);
-                std::memcpy(
-                    batchDraw.meshIndices.mapped,
-                    shadow->indices.data(),
-                    shadow->indices.size() * sizeof(uint16_t)
-                );
             }
             const BufferAllocation parameterData = uploads.allocate(
                 &parameters,
@@ -1783,17 +1795,22 @@ PreparedCompositeRun prepareCompositeRun(
             instances.size() * sizeof(CompositeInstanceData),
             4
         );
+        BufferAllocation clipData;
         if (clips.empty()) {
-            clips.emplace_back();
+            clipData = uploads.allocateZeroed(sizeof(RoundedClipData), storageOffsetAlignment);
+        } else {
+            const size_t clipBytes = clips.size() * sizeof(RoundedClipData);
+            clipData = uploads.allocateZeroPadded(
+                clips.data(),
+                clipBytes,
+                alignUp(clipBytes, 16),
+                storageOffsetAlignment
+            );
         }
-        const size_t clipBytes = clips.size() * sizeof(RoundedClipData);
-        const BufferAllocation clipData = uploads.allocate(alignUp(clipBytes, 16), storageOffsetAlignment);
         if (!draw->instances || !clipData) {
             prepared.unsupportedBatches += static_cast<uint32_t>(draw->batches.size());
             draw->batches.clear();
         } else {
-            std::memset(clipData.mapped, 0, clipData.size);
-            std::memcpy(clipData.mapped, clips.data(), clipBytes);
             draw->clips = descriptors.allocate(
                 pipelines.clipLayout(),
                 {DescriptorBinding::storageBuffer(0, clipData)}
@@ -1899,23 +1916,34 @@ PreparedCompositeRun prepareCompositeRun(
             return batch.pipeline;
         };
 
+        VkPipeline boundPipeline = VK_NULL_HANDLE;
+        VkPipelineLayout boundSourceLayout = VK_NULL_HANDLE;
+        VkDescriptorSet boundSource = VK_NULL_HANDLE;
+
         for (const BatchDraw &batch : draw->batches) {
             const VkPipeline activePipeline = resolvePipeline(batch);
             if (activePipeline == VK_NULL_HANDLE) {
                 continue;
             }
             if (!batch.mesh) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activePipeline);
-                vkCmdBindDescriptorSets(
-                    cmd,
-                    VK_PIPELINE_BIND_POINT_GRAPHICS,
-                    batch.pipelineLayout,
-                    1,
-                    1,
-                    &batch.source,
-                    0,
-                    nullptr
-                );
+                if (activePipeline != boundPipeline) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activePipeline);
+                    boundPipeline = activePipeline;
+                }
+                if (batch.source != boundSource || batch.pipelineLayout != boundSourceLayout) {
+                    vkCmdBindDescriptorSets(
+                        cmd,
+                        VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        batch.pipelineLayout,
+                        1,
+                        1,
+                        &batch.source,
+                        0,
+                        nullptr
+                    );
+                    boundSource = batch.source;
+                    boundSourceLayout = batch.pipelineLayout;
+                }
                 vkCmdDraw(cmd, 4, batch.instanceCount, 0, batch.firstInstance);
                 continue;
             }
@@ -1930,17 +1958,24 @@ PreparedCompositeRun prepareCompositeRun(
                 continue;
             }
 
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activePipeline);
-            vkCmdBindDescriptorSets(
-                cmd,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                batch.pipelineLayout,
-                1,
-                1,
-                &batch.source,
-                0,
-                nullptr
-            );
+            if (activePipeline != boundPipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activePipeline);
+                boundPipeline = activePipeline;
+            }
+            if (batch.source != boundSource || batch.pipelineLayout != boundSourceLayout) {
+                vkCmdBindDescriptorSets(
+                    cmd,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    batch.pipelineLayout,
+                    1,
+                    1,
+                    &batch.source,
+                    0,
+                    nullptr
+                );
+                boundSource = batch.source;
+                boundSourceLayout = batch.pipelineLayout;
+            }
             VkRect2D meshScissor{
                 {static_cast<int32_t>(left), static_cast<int32_t>(top)},
                 {right - left, bottom - top}
