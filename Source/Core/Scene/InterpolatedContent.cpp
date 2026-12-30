@@ -97,6 +97,10 @@ std::shared_ptr<LayerContent> interpolationDestination(const std::shared_ptr<Lay
     return content;
 }
 
+bool isInterpolatedImageContent(const LayerContent &content) {
+    return dynamic_cast<const InterpolatedImageContent *>(&content) != nullptr;
+}
+
 std::shared_ptr<LayerContent> interpolateContents(
     const std::shared_ptr<LayerContent> &from, const std::shared_ptr<LayerContent> &to, double fraction
 ) {

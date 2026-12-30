@@ -3,8 +3,8 @@
 
 # The Vulkan native resource layer (Resources.cmake) and the Vulkan backend (IPRVulkan) that
 # executes Core's frame description on it.
-if(NOT ANDROID)
-    message(FATAL_ERROR "IPRVulkan currently requires the Android window system")
+if(NOT ANDROID AND NOT IPR_VULKAN_WAYLAND)
+    message(FATAL_ERROR "IPRVulkan requires the Android window system or IPR_VULKAN_WAYLAND")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/Resources.cmake")
 
@@ -122,6 +122,7 @@ ipr_compile_vulkan_shader(GlassForegroundSDF.frag.inc Glass.frag -DIPR_GLASS_KIN
 add_library(IPRVulkan STATIC
     "${CMAKE_CURRENT_LIST_DIR}/Device.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/ImageMemoryAllocator.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/PipelineCacheFile.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/PixelFormat.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Image.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/SurfaceTable.cpp"
@@ -160,6 +161,10 @@ target_link_libraries(IPRVulkan PUBLIC IPRCore IPRVulkanResources)
 if(ANDROID)
     target_link_libraries(IPRVulkan PRIVATE android)
     target_compile_definitions(IPRVulkan PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1)
+else()
+    # `WindowOutput` in RenderOutput.h is declared for the window system this names. The Vulkan loader
+    # takes the host's wl_display and wl_surface, so the library itself does not link libwayland.
+    target_compile_definitions(IPRVulkan PUBLIC VK_USE_PLATFORM_WAYLAND_KHR=1)
 endif()
 target_compile_features(IPRVulkan PUBLIC cxx_std_20)
 target_compile_definitions(IPRVulkan PRIVATE $<$<CONFIG:Debug>:IPR_DEBUG=1>)

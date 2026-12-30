@@ -4,14 +4,18 @@
 //
 
 #include "Vulkan/RenderOutput.h"
+#include "Vulkan/Enumeration.h"
 #include "Vulkan/FrameEncoder.h"
 #include "Vulkan/PixelFormat.h"
 #include "Vulkan/Surface.h"
+#include <algorithm>
 #include <span>
 
 #if defined(__ANDROID__)
 #include <android/native_window.h>
 #include <vulkan/vulkan_android.h>
+#elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+#include <vulkan/vulkan_wayland.h>
 #endif
 
 namespace ipr::vulkan {
@@ -31,6 +35,58 @@ struct PresentPushConstants {
     uint32_t dstWidth = 0;
     uint32_t dstHeight = 0;
 };
+
+#if defined(__ANDROID__) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
+
+VkPresentModeKHR supportedPresentMode(const Device &device, VkSurfaceKHR surface, VkPresentModeKHR requested) {
+    // Every surface supports FIFO.
+    if (requested == VK_PRESENT_MODE_FIFO_KHR) {
+        return requested;
+    }
+    std::vector<VkPresentModeKHR> modes;
+    const VkResult result = enumerate(modes, [&](uint32_t *count, VkPresentModeKHR *values) {
+        return vkGetPhysicalDeviceSurfacePresentModesKHR(device.physicalDevice(), surface, count, values);
+    });
+    const bool supported = result == VK_SUCCESS && std::find(modes.begin(), modes.end(), requested) != modes.end();
+    return supported ? requested : VK_PRESENT_MODE_FIFO_KHR;
+}
+
+/// The surface's capabilities, with the image count `presentMode` needs where the driver tells the modes
+/// apart: without the mode it reports the most any of them needs.
+bool surfaceCapabilities(
+    const Device &device,
+    VkSurfaceKHR surface,
+    VkPresentModeKHR presentMode,
+    VkSurfaceCapabilitiesKHR &capabilities
+) {
+    #if !defined(__ANDROID__) && defined(VK_EXT_surface_maintenance1)
+    const auto getCapabilities2 = device.capabilities().supportsSurfaceMaintenance
+        ? reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(
+              vkGetInstanceProcAddr(device.instance(), "vkGetPhysicalDeviceSurfaceCapabilities2KHR")
+          )
+        : nullptr;
+    if (getCapabilities2) {
+        VkSurfacePresentModeEXT mode{};
+        mode.sType = VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_EXT;
+        mode.presentMode = presentMode;
+        VkPhysicalDeviceSurfaceInfo2KHR info{};
+        info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR;
+        info.pNext = &mode;
+        info.surface = surface;
+        VkSurfaceCapabilities2KHR result{};
+        result.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR;
+        if (getCapabilities2(device.physicalDevice(), &info, &result) == VK_SUCCESS) {
+            capabilities = result.surfaceCapabilities;
+            return true;
+        }
+    }
+    #else
+    (void)presentMode;
+    #endif
+    return vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device.physicalDevice(), surface, &capabilities) == VK_SUCCESS;
+}
+
+#endif
 
 } // namespace
 
@@ -58,7 +114,7 @@ OffscreenOutput::OffscreenOutput(
     image_ = Image::create(device, descriptor);
 }
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
 
 WindowOutput::WindowOutput(Device &device)
     : device_(device),
@@ -71,10 +127,13 @@ WindowOutput::WindowOutput(Device &device)
     for (VkSemaphore &semaphore : acquireSemaphores_) {
         vkCreateSemaphore(device_.device(), &semInfo, nullptr, &semaphore);
     }
+    #if !defined(__ANDROID__)
+    acquireTimeoutNS_ = 100'000'000;
+    #endif
 }
 
 WindowOutput::~WindowOutput() {
-    detachWindow();
+    detachSurface();
     VkDevice vkDevice = device_.device();
     for (VkSemaphore semaphore : acquireSemaphores_) {
         if (semaphore != VK_NULL_HANDLE) {
@@ -96,6 +155,8 @@ WindowOutput::~WindowOutput() {
         vkDestroyDescriptorSetLayout(vkDevice, rotateSetLayout_, nullptr);
     }
 }
+
+#if defined(__ANDROID__)
 
 bool WindowOutput::attachWindow(ANativeWindow *window) {
     if (window_ == window && surface_ != VK_NULL_HANDLE) {
@@ -119,17 +180,96 @@ bool WindowOutput::attachWindow(ANativeWindow *window) {
         window_ = nullptr;
         return false;
     }
-    if (!device_.supportsSurface(surface_)) {
-        gate_.report(DiagnosticLevel::Error, "VulkanSwapchain", "Selected queue family does not support presentation");
-        detachWindow();
-        return false;
-    }
-    needsSwapchainRecreation_ = true;
-    return recreateSwapchain();
+    return finishAttachment();
 }
 
 void WindowOutput::detachWindow() {
-    const bool hadSurface = surface_ != VK_NULL_HANDLE || window_ != nullptr;
+    detachSurface();
+}
+
+VkExtent2D WindowOutput::nativeWindowSize() const {
+    return {
+        static_cast<uint32_t>(std::max(0, ANativeWindow_getWidth(window_))),
+        static_cast<uint32_t>(std::max(0, ANativeWindow_getHeight(window_)))
+    };
+}
+
+#else
+
+bool WindowOutput::attachWayland(wl_display *display, wl_surface *surface, int32_t width, int32_t height) {
+    if (surface_ != VK_NULL_HANDLE && waylandDisplay_ == display && waylandSurface_ == surface) {
+        resizeWayland(width, height);
+        return true;
+    }
+    detachSurface();
+    if (!display || !surface || width <= 0 || height <= 0) {
+        return false;
+    }
+    VkWaylandSurfaceCreateInfoKHR surfaceInfo{};
+    surfaceInfo.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
+    surfaceInfo.display = display;
+    surfaceInfo.surface = surface;
+    // The loader exports the entry point, but only an instance with the extension has it.
+    const auto createSurface = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(
+        vkGetInstanceProcAddr(device_.instance(), "vkCreateWaylandSurfaceKHR")
+    );
+    if (!createSurface || createSurface(device_.instance(), &surfaceInfo, nullptr, &surface_) != VK_SUCCESS) {
+        surface_ = VK_NULL_HANDLE;
+        gate_.report(DiagnosticLevel::Error, "VulkanSwapchain", "Failed to create Wayland VkSurfaceKHR");
+        return false;
+    }
+    waylandDisplay_ = display;
+    waylandSurface_ = surface;
+    requestedWidth_ = width;
+    requestedHeight_ = height;
+    return finishAttachment();
+}
+
+void WindowOutput::resizeWayland(int32_t width, int32_t height) {
+    resize(width, height);
+}
+
+void WindowOutput::detachWayland() {
+    detachSurface();
+}
+
+void WindowOutput::setPresentMode(VkPresentModeKHR mode) {
+    if (requestedPresentMode_ != mode) {
+        requestedPresentMode_ = mode;
+        needsSwapchainRecreation_ = surface_ != VK_NULL_HANDLE;
+    }
+}
+
+VkExtent2D WindowOutput::nativeWindowSize() const {
+    // A Wayland surface takes the size of the buffers attached to it.
+    return {
+        static_cast<uint32_t>(std::max(0, requestedWidth_)),
+        static_cast<uint32_t>(std::max(0, requestedHeight_))
+    };
+}
+
+#endif
+
+bool WindowOutput::finishAttachment() {
+    if (!device_.supportsSurface(surface_)) {
+        gate_.report(DiagnosticLevel::Error, "VulkanSwapchain", "Selected queue family does not support presentation");
+        detachSurface();
+        return false;
+    }
+    needsSwapchainRecreation_ = true;
+    const bool created = recreateSwapchain();
+    #if !defined(__ANDROID__)
+    if (!created) {
+        detachSurface();
+        return false;
+    }
+    #endif
+    notifyChange(Change::Updated);
+    return created;
+}
+
+void WindowOutput::detachSurface() {
+    const bool hadSurface = surface_ != VK_NULL_HANDLE || hasWindow();
     device_.waitUntilIdle();
     collectRetiredSwapchains(true);
     destroySwapchainImmediate();
@@ -137,10 +277,15 @@ void WindowOutput::detachWindow() {
         vkDestroySurfaceKHR(device_.instance(), surface_, nullptr);
         surface_ = VK_NULL_HANDLE;
     }
+    #if defined(__ANDROID__)
     if (window_ != nullptr) {
         ANativeWindow_release(window_);
         window_ = nullptr;
     }
+    #else
+    waylandDisplay_ = nullptr;
+    waylandSurface_ = nullptr;
+    #endif
     physicalExtent_ = {0, 0};
     windowExtent_ = {0, 0};
     requestedWidth_ = 0;
@@ -150,6 +295,7 @@ void WindowOutput::detachWindow() {
     activeAcquireSemaphore_ = VK_NULL_HANDLE;
     if (hadSurface) {
         IPR_TRACE("VulkanSwapchain", "Surface detached");
+        notifyChange(Change::Detached);
     }
 }
 
@@ -161,15 +307,19 @@ void WindowOutput::resize(int32_t width, int32_t height) {
         requestedWidth_ = width;
         requestedHeight_ = height;
         needsSwapchainRecreation_ = true;
+        if (isAttached()) {
+            notifyChange(Change::Updated);
+        }
     }
 }
 
 bool WindowOutput::refreshSize(bool forceRecreate) {
-    if (surface_ == VK_NULL_HANDLE || window_ == nullptr) {
+    if (surface_ == VK_NULL_HANDLE || !hasWindow()) {
         return false;
     }
-    const int32_t width = ANativeWindow_getWidth(window_);
-    const int32_t height = ANativeWindow_getHeight(window_);
+    const VkExtent2D nativeSize = nativeWindowSize();
+    const auto width = static_cast<int32_t>(nativeSize.width);
+    const auto height = static_cast<int32_t>(nativeSize.height);
     if (width <= 0 || height <= 0) {
         return false;
     }
@@ -202,9 +352,13 @@ void WindowOutput::destroySwapchainImmediate() {
     VkDevice vkDevice = device_.device();
     swapchainImages_.clear();
     swapchainHandles_.clear();
-    for (VkFence fence : presentFences_) {
+    for (size_t index = 0; index < presentFences_.size(); ++index) {
+        VkFence fence = presentFences_[index];
         if (fence != VK_NULL_HANDLE) {
-            vkWaitForFences(vkDevice, 1, &fence, VK_TRUE, UINT64_MAX);
+            // Only an armed fence is ever signaled: an image that was never presented has none pending.
+            if (index < presentFenceArmed_.size() && presentFenceArmed_[index]) {
+                vkWaitForFences(vkDevice, 1, &fence, VK_TRUE, UINT64_MAX);
+            }
             vkDestroyFence(vkDevice, fence, nullptr);
         }
     }
@@ -279,17 +433,19 @@ void WindowOutput::collectRetiredSwapchains(bool waitAll) {
 }
 
 bool WindowOutput::recreateSwapchain() {
-    if (surface_ == VK_NULL_HANDLE || window_ == nullptr) {
+    if (surface_ == VK_NULL_HANDLE || !hasWindow()) {
         return false;
     }
-    const int32_t width = requestedWidth_ > 0 ? requestedWidth_ : ANativeWindow_getWidth(window_);
-    const int32_t height = requestedHeight_ > 0 ? requestedHeight_ : ANativeWindow_getHeight(window_);
+    const VkExtent2D nativeSize = nativeWindowSize();
+    const int32_t width = requestedWidth_ > 0 ? requestedWidth_ : static_cast<int32_t>(nativeSize.width);
+    const int32_t height = requestedHeight_ > 0 ? requestedHeight_ : static_cast<int32_t>(nativeSize.height);
     if (width <= 0 || height <= 0) {
         return false;
     }
 
+    const VkPresentModeKHR presentMode = supportedPresentMode(device_, surface_, requestedPresentMode_);
     VkSurfaceCapabilitiesKHR capabilities{};
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device_.physicalDevice(), surface_, &capabilities) != VK_SUCCESS) {
+    if (!surfaceCapabilities(device_, surface_, presentMode, capabilities)) {
         return false;
     }
 
@@ -303,7 +459,13 @@ bool WindowOutput::recreateSwapchain() {
 
     const auto chosenFormat = surfaceColorFormat(formats);
     const auto chosenExtent = surfaceImageExtent(capabilities, width, height);
+    #if defined(__ANDROID__)
     const auto chosenCount = surfaceImageCount(capabilities);
+    #else
+    // Mesa's minimum already lets a frame be drawn while the compositor holds one image and another is
+    // queued; an extra image would only cost memory.
+    const std::optional<uint32_t> chosenCount = std::max(2u, capabilities.minImageCount);
+    #endif
     if (!chosenFormat || !chosenExtent || !chosenCount) {
         gate_.report(DiagnosticLevel::Error, "VulkanSwapchain", "Surface capabilities or formats did not satisfy contract");
         return false;
@@ -311,10 +473,18 @@ bool WindowOutput::recreateSwapchain() {
 
     VkCompositeAlphaFlagBitsKHR compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     const VkCompositeAlphaFlagBitsKHR candidates[] = {
+        #if defined(__ANDROID__)
         VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
         VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
         VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
         VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+        #else
+        // IPR's output is premultiplied, so this is the one that composites a translucent panel exactly.
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+        #endif
     };
     for (VkCompositeAlphaFlagBitsKHR bit : candidates) {
         if ((capabilities.supportedCompositeAlpha & bit) != 0) {
@@ -352,7 +522,7 @@ bool WindowOutput::recreateSwapchain() {
     createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     createInfo.preTransform = capabilities.currentTransform;
     createInfo.compositeAlpha = compositeAlpha;
-    createInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    createInfo.presentMode = presentMode;
     createInfo.clipped = VK_TRUE;
     createInfo.oldSwapchain = oldSwapchain;
 
@@ -381,6 +551,8 @@ bool WindowOutput::recreateSwapchain() {
 
     swapchain_ = newSwapchain;
     surfaceFormat_ = *chosenFormat;
+    compositeAlpha_ = compositeAlpha;
+    presentMode_ = presentMode;
     surfaceTransform_ = capabilities.currentTransform;
     physicalExtent_ = *chosenExtent;
     windowExtent_ = surfaceWindowExtent(physicalExtent_, surfaceTransform_);
@@ -458,7 +630,7 @@ bool WindowOutput::recreateSwapchain() {
 }
 
 std::shared_ptr<Image> WindowOutput::acquireDrawable() {
-    if (surface_ == VK_NULL_HANDLE || window_ == nullptr) {
+    if (surface_ == VK_NULL_HANDLE || !hasWindow()) {
         return nullptr;
     }
 
@@ -476,7 +648,7 @@ std::shared_ptr<Image> WindowOutput::acquireDrawable() {
         const VkResult result = vkAcquireNextImageKHR(
             device_.device(),
             swapchain_,
-            UINT64_MAX,
+            acquireTimeoutNS_,
             acquireSem,
             VK_NULL_HANDLE,
             &index
@@ -568,6 +740,9 @@ bool WindowOutput::present() {
     hasAcquiredImage_ = false;
     activeAcquireSemaphore_ = VK_NULL_HANDLE;
 
+    if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+        ++presentedFrames_;
+    }
     if (firstPresentedIndex_ < 0 && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
         firstPresentedIndex_ = static_cast<int32_t>(acquiredIndex_);
     }

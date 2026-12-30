@@ -7,6 +7,7 @@
 #include "Diagnostics/Diagnostics.h"
 #include "Scene/EncodedContent.h"
 #include "Scene/ImageContent.h"
+#include "Scene/InterpolatedContent.h"
 #include "Scene/LayerOutput.h"
 #include "Scene/ShapeContent.h"
 #include "Scene/ShapeLayer.h"
@@ -372,7 +373,8 @@ std::shared_ptr<ContentRasterizer> createBuiltInRasterizer(const std::shared_ptr
 }
 
 /// Built-in rows match exact Core types (`typeid`) so external C++ subclasses of built-in models
-/// fall through to registered factories.
+/// fall through to registered factories. The image between two contents of a crossfade is Core's own
+/// subclass of `ipr::ImageContent` and draws like any other image.
 const ContentRasterizerFactory kBuiltInFactories[] = {
     {
         matchesContent<ipr::LayerOutputContent>,
@@ -383,6 +385,11 @@ const ContentRasterizerFactory kBuiltInFactories[] = {
     },
     {
         matchesExactContent<ipr::ImageContent>,
+        createBuiltInRasterizer<ipr::ImageContent, ImageContent>,
+        true,
+    },
+    {
+        ipr::isInterpolatedImageContent,
         createBuiltInRasterizer<ipr::ImageContent, ImageContent>,
         true,
     },

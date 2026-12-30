@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Vulkan/ImageMemoryAllocator.h"
+#include "Vulkan/PipelineCacheFile.h"
 #include <vulkan/vulkan.h>
 #include <atomic>
 #include <cstdint>
@@ -38,6 +39,8 @@ struct DeviceCapabilities {
     bool supportsPresentationFences = false;
     bool supportsRasterizationOrderColorAttachmentAccess = false;
     bool supportsLazilyAllocatedMemory = false;
+    /// `shaderFloat16` is enabled on the device: shader modules may declare the `Float16` capability.
+    bool supportsShaderFloat16 = false;
     std::unordered_map<uint32_t, VkFormatFeatureFlags> optimalFormatFeatures;
 
     VkFormatFeatureFlags optimalFeatures(VkFormat format) const;
@@ -53,6 +56,8 @@ public:
     struct Options {
         bool enablesValidation = false;
         bool enablesSurfaceExtensions = true;
+        /// The file compiled pipelines persist in across launches; empty keeps them in memory only.
+        std::string pipelineCachePath = defaultPipelineCachePath();
     };
 
     struct SubmissionOptions {
@@ -76,6 +81,12 @@ public:
     VkQueue queue() const { return queue_; }
     uint32_t queueFamilyIndex() const { return queueFamilyIndex_; }
     VkPipelineCache pipelineCache() const { return pipelineCache_; }
+    /// Whether this device started with the pipelines an earlier launch saved.
+    bool loadedPipelineCache() const { return loadedPipelineCache_; }
+    /// Writes the pipeline cache to `Options::pipelineCachePath` if pipelines were added since it was
+    /// loaded or last saved, merged with what other processes saved meanwhile. Destroying the device
+    /// saves too; long-lived hosts that may be killed call this once their pipelines exist.
+    bool savePipelineCache();
     const VkPhysicalDeviceMemoryProperties &memoryProperties() const { return memoryProperties_; }
     const DeviceCapabilities &capabilities() const { return capabilities_; }
     ImageMemoryAllocator &imageMemory() { return imageMemory_; }
@@ -156,6 +167,7 @@ private:
     Device() = default;
     bool initialize(const Options &options);
     bool createSamplers();
+    void createPipelineCache(const VkPhysicalDeviceProperties &properties);
     void runCleanups(std::vector<StagedCleanup> &cleanups);
 
     static VKAPI_ATTR VkBool32 VKAPI_CALL receiveValidation(
@@ -174,6 +186,11 @@ private:
     uint32_t queueFamilyIndex_ = 0;
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+    std::string pipelineCachePath_;
+    /// The serialized size at the last load or save. Entries are only ever added, so a different
+    /// size means there is something to save.
+    size_t savedPipelineCacheBytes_ = 0;
+    bool loadedPipelineCache_ = false;
     VkPhysicalDeviceMemoryProperties memoryProperties_{};
     DeviceCapabilities capabilities_{};
     ImageMemoryAllocator imageMemory_;

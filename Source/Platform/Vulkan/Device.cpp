@@ -9,9 +9,12 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <optional>
 
 #if defined(__ANDROID__)
 #include <vulkan/vulkan_android.h>
+#elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+#include <vulkan/vulkan_wayland.h>
 #endif
 
 namespace ipr::vulkan {
@@ -147,6 +150,7 @@ Device::~Device() {
         }
         samplers_.clear();
         if (pipelineCache_ != VK_NULL_HANDLE) {
+            savePipelineCache();
             vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
             pipelineCache_ = VK_NULL_HANDLE;
         }
@@ -186,7 +190,12 @@ bool Device::initialize(const Options &options) {
     if (enumerateVersion) {
         uint32_t version = VK_API_VERSION_1_0;
         if (enumerateVersion(&version) == VK_SUCCESS) {
-            application.apiVersion = std::min(version, uint32_t(VK_API_VERSION_1_1));
+            #if defined(VK_USE_PLATFORM_WAYLAND_KHR)
+            constexpr uint32_t kHighestVersion = VK_API_VERSION_1_4;
+            #else
+            constexpr uint32_t kHighestVersion = VK_API_VERSION_1_1;
+            #endif
+            application.apiVersion = std::min(version, kHighestVersion);
         }
     }
 
@@ -206,6 +215,11 @@ bool Device::initialize(const Options &options) {
         #if defined( VK_KHR_android_surface )
         if (hasExtension(availableInstanceExtensions, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
             instanceExtensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+        }
+        #endif
+        #if defined(VK_USE_PLATFORM_WAYLAND_KHR)
+        if (hasExtension(availableInstanceExtensions, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) {
+            instanceExtensions.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
         }
         #endif
         #if defined( VK_EXT_surface_maintenance1 )
@@ -467,6 +481,22 @@ bool Device::initialize(const Options &options) {
     }
     #endif
 
+    #if defined( VK_KHR_shader_float16_int8 )
+    VkPhysicalDeviceFloat16Int8FeaturesKHR float16Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT16_INT8_FEATURES_KHR};
+    if (getFeatures2 && hasExtension(deviceExtensions, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2KHR features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR};
+        features2.pNext = &float16Features;
+        getFeatures2(physicalDevice_, &features2);
+        if (float16Features.shaderFloat16 == VK_TRUE) {
+            float16Features.shaderInt8 = VK_FALSE;
+            capabilities_.supportsShaderFloat16 = true;
+            enabledDeviceExtensions.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+            float16Features.pNext = devicePNext;
+            devicePNext = &float16Features;
+        }
+    }
+    #endif
+
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queueInfo.queueFamilyIndex = queueFamilyIndex_;
@@ -496,10 +526,71 @@ bool Device::initialize(const Options &options) {
         return false;
     }
 
-    VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    (void)vkCreatePipelineCache(device_, &cacheInfo, nullptr, &pipelineCache_);
+    pipelineCachePath_ = options.pipelineCachePath;
+    createPipelineCache(properties);
 
     return createSamplers();
+}
+
+void Device::createPipelineCache(const VkPhysicalDeviceProperties &properties) {
+    const std::vector<uint8_t> saved = pipelineCachePath_.empty()
+        ? std::vector<uint8_t>{}
+        : readPipelineCacheFile(pipelineCachePath_, properties);
+    VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    info.initialDataSize = saved.size();
+    info.pInitialData = saved.empty() ? nullptr : saved.data();
+    loadedPipelineCache_ = !saved.empty() &&
+        vkCreatePipelineCache(device_, &info, nullptr, &pipelineCache_) == VK_SUCCESS;
+    if (!loadedPipelineCache_) {
+        pipelineCache_ = VK_NULL_HANDLE;
+        info.initialDataSize = 0;
+        info.pInitialData = nullptr;
+        if (vkCreatePipelineCache(device_, &info, nullptr, &pipelineCache_) != VK_SUCCESS) {
+            pipelineCache_ = VK_NULL_HANDLE;
+            return;
+        }
+    }
+    vkGetPipelineCacheData(device_, pipelineCache_, &savedPipelineCacheBytes_, nullptr);
+}
+
+bool Device::savePipelineCache() {
+    if (pipelineCache_ == VK_NULL_HANDLE || pipelineCachePath_.empty()) {
+        return false;
+    }
+    size_t size = 0;
+    if (vkGetPipelineCacheData(device_, pipelineCache_, &size, nullptr) != VK_SUCCESS) {
+        return false;
+    }
+    if (size == savedPipelineCacheBytes_) {
+        return true;
+    }
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physicalDevice_, &properties);
+    const std::vector<uint8_t> stored = readPipelineCacheFile(pipelineCachePath_, properties);
+    if (!stored.empty()) {
+        VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        info.initialDataSize = stored.size();
+        info.pInitialData = stored.data();
+        VkPipelineCache other = VK_NULL_HANDLE;
+        if (vkCreatePipelineCache(device_, &info, nullptr, &other) == VK_SUCCESS) {
+            (void)vkMergePipelineCaches(device_, pipelineCache_, 1, &other);
+            vkDestroyPipelineCache(device_, other, nullptr);
+        }
+    }
+    if (vkGetPipelineCacheData(device_, pipelineCache_, &size, nullptr) != VK_SUCCESS) {
+        return false;
+    }
+    std::vector<uint8_t> data(size);
+    if (vkGetPipelineCacheData(device_, pipelineCache_, &size, data.data()) != VK_SUCCESS) {
+        return false;
+    }
+    data.resize(size);
+    if (!writePipelineCacheFile(pipelineCachePath_, data)) {
+        IPR_REPORT_ERROR(kCategory, "could not save the pipeline cache to ", pipelineCachePath_);
+        return false;
+    }
+    savedPipelineCacheBytes_ = data.size();
+    return true;
 }
 
 bool Device::createSamplers() {

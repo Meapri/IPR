@@ -340,7 +340,7 @@ void testMeshGradientMaskAndLumaScenesDeclareEveryAccess() {
 } // namespace
 
 int main() {
-    return iprtest::runTests({
+    return iprtest::runVulkanTests({
         {"PlainAndGroupOpacityScenesDeclareEveryAccess", testPlainAndGroupOpacityScenesDeclareEveryAccess},
         {"FilterScenesDeclareEveryAccess", testFilterScenesDeclareEveryAccess},
         {"BackdropGroupWithRetentionDeclaresEveryAccess", testBackdropGroupWithRetentionDeclaresEveryAccess},

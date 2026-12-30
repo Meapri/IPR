@@ -148,7 +148,7 @@ void testReentrantRetirementInsideCleanupCallback() {
 } // namespace
 
 int main() {
-    return iprtest::runTests({
+    return iprtest::runVulkanTests({
         {"DeviceReportsCapabilities", testDeviceReportsCapabilities},
         {"FormatsFollowCapabilities", testFormatsFollowCapabilities},
         {"DestinationPrecisionAndTexelBytes", testDestinationPrecisionAndTexelBytes},

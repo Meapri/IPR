@@ -30,6 +30,7 @@ playground.xcworkspace
 # .swiftpm
 
 .build/
+.build-linux*/
 
 # CocoaPods
 #
@@ -98,5 +99,6 @@ Temporary Items
 External/
 # CMake build directories
 /build/
+/build-*/
 # Browser build directories (Scripts/build-browser.py)
 /build-web*/

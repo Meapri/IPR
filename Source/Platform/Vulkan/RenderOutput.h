@@ -12,20 +12,37 @@
 #include "Vulkan/ShaderModule.h"
 #include <vulkan/vulkan.h>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <vector>
 
 #if defined(__ANDROID__)
 struct ANativeWindow;
+#elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+struct wl_display;
+struct wl_surface;
 #endif
 
 namespace ipr::vulkan {
 
-/// Abstract destination for `LayerRenderer` frames: either an offscreen `Image` or an Android window swapchain.
+/// Abstract destination for `LayerRenderer` frames: either an offscreen `Image` or the swapchain of
+/// an Android window or a Wayland surface.
 class RenderOutput {
 public:
+    enum class Change : uint8_t {
+        /// The output can present, or its size changed: the next frame redraws everything.
+        Updated,
+        /// The output lost its window and draws nothing until it is attached again.
+        Detached,
+    };
+
     virtual ~RenderOutput() = default;
+
+    /// False while no window is attached: frames are not built, and redraws stay pending.
+    virtual bool isAttached() const { return true; }
+    /// Observes attachment and size changes; the renderer this output is set on installs it.
+    void setChangeHandler(std::function<void(Change)> handler) { changeHandler_ = std::move(handler); }
 
     /// Logical pixel dimensions seen by Core's `FrameBuilder` (`windowExtent`).
     virtual VkExtent2D pixelSize() const = 0;
@@ -58,6 +75,16 @@ public:
     virtual Device::SubmissionOptions submissionOptions() const { return {}; }
     virtual void cancelAcquire() {}
     virtual bool present() = 0;
+
+protected:
+    void notifyChange(Change change) {
+        if (const auto handler = changeHandler_) {
+            handler(change);
+        }
+    }
+
+private:
+    std::function<void(Change)> changeHandler_;
 };
 
 /// Fixed-size offscreen `Image` output for GPU tests and captures.
@@ -84,9 +111,9 @@ private:
     std::shared_ptr<Image> image_;
 };
 
-#if defined(__ANDROID__)
-/// Android `ANativeWindow` swapchain output with display pre-rotation and presentation-fence or
-/// successor-reacquisition swapchain retirement.
+#if defined(__ANDROID__) || defined(VK_USE_PLATFORM_WAYLAND_KHR)
+/// Swapchain output of an Android `ANativeWindow` (with display pre-rotation) or a Wayland `wl_surface`,
+/// with presentation-fence or successor-reacquisition swapchain retirement.
 class WindowOutput final : public RenderOutput {
 public:
     explicit WindowOutput(Device &device);
@@ -95,11 +122,48 @@ public:
     WindowOutput(const WindowOutput &) = delete;
     WindowOutput &operator=(const WindowOutput &) = delete;
 
+    #if defined(__ANDROID__)
     bool attachWindow(ANativeWindow *window);
     void detachWindow();
+    #else
+    /// Presents to `surface`, borrowed until `detachWayland()`, in buffers of `width` x `height` pixels:
+    /// the logical size times the output scale. The surface needs its role and, for xdg-shell and
+    /// layer-shell, an acknowledged first configure, because the first frame attaches a buffer.
+    /// Pixels are premultiplied and transparent where the layer tree draws nothing, and the compositor
+    /// blends them over what lies below when `compositeAlpha()` is `PRE_MULTIPLIED`. Attaching the
+    /// surface already attached only resizes. Returns false, detached, on failure.
+    bool attachWayland(wl_display *display, wl_surface *surface, int32_t width, int32_t height);
+    /// Sets the buffer size in pixels. The swapchain is replaced when the next frame is drawn.
+    void resizeWayland(int32_t width, int32_t height);
+    /// Destroys the swapchain and the `VkSurfaceKHR` before returning, and has the renderer free the
+    /// images and buffers it can rebuild, so a hidden surface holds no swapchain or render targets.
+    /// Call it before destroying the `wl_surface`; the host unmaps the surface itself.
+    void detachWayland();
+
+    /// `VK_PRESENT_MODE_FIFO_KHR` by default. Frames are only ever produced by `renderIfNeeded()`; the
+    /// mode decides what one waits for when the compositor still holds every image. A mode the
+    /// surface does not support falls back to FIFO. Takes effect with the next frame.
+    void setPresentMode(VkPresentModeKHR mode);
+    /// The mode of the current swapchain.
+    VkPresentModeKHR presentMode() const { return presentMode_; }
+    /// How long a frame waits for a swapchain image. A compositor stops releasing the images of a
+    /// surface nobody sees, so the wait is bounded (100 ms by default); a frame that times out is not
+    /// drawn and its redraw stays pending.
+    void setAcquireTimeout(uint64_t nanoseconds) { acquireTimeoutNS_ = nanoseconds; }
+    #endif
     void resize(int32_t width, int32_t height);
     bool refreshSize(bool forceRecreate = false);
+    #if defined(__ANDROID__)
     bool hasWindow() const { return window_ != nullptr; }
+    #else
+    bool hasWindow() const { return waylandSurface_ != nullptr; }
+    #endif
+    bool isAttached() const override { return surface_ != VK_NULL_HANDLE; }
+    /// How the window system blends the current swapchain's images.
+    VkCompositeAlphaFlagBitsKHR compositeAlpha() const { return compositeAlpha_; }
+    size_t swapchainImageCount() const { return swapchainImages_.size(); }
+    /// Images handed to the window system over this output's lifetime.
+    uint64_t presentedFrameCount() const { return presentedFrames_; }
 
     VkExtent2D pixelSize() const override { return windowExtent_; }
     VkFormat format() const override { return surfaceFormat_.format; }
@@ -133,6 +197,9 @@ private:
         VkPipeline pipeline = VK_NULL_HANDLE;
     };
 
+    VkExtent2D nativeWindowSize() const;
+    bool finishAttachment();
+    void detachSurface();
     bool recreateSwapchain();
     void destroySwapchainImmediate();
     void collectRetiredSwapchains(bool waitAll);
@@ -140,7 +207,17 @@ private:
     const RotatePipeline *rotatePipelineForFormat(VkFormat format);
 
     Device &device_;
+    #if defined(__ANDROID__)
     ANativeWindow *window_ = nullptr;
+    #else
+    wl_display *waylandDisplay_ = nullptr;
+    wl_surface *waylandSurface_ = nullptr;
+    #endif
+    VkPresentModeKHR requestedPresentMode_ = VK_PRESENT_MODE_FIFO_KHR;
+    VkPresentModeKHR presentMode_ = VK_PRESENT_MODE_FIFO_KHR;
+    VkCompositeAlphaFlagBitsKHR compositeAlpha_ = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    uint64_t acquireTimeoutNS_ = UINT64_MAX;
+    uint64_t presentedFrames_ = 0;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkSurfaceFormatKHR surfaceFormat_{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};

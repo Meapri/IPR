@@ -121,6 +121,7 @@ Rect rectForBounds(ProjectionBounds bounds) {
         case ProjectionBoundsKind::Finite:
             return bounds.rect;
     }
+    return {};
 }
 
 ProjectionBounds boundsForRect(Rect rect) {

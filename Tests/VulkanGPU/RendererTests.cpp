@@ -19,6 +19,7 @@
 #include "Scene/GradientLayer.h"
 #include "Scene/LuminanceColorMapFilter.h"
 #include "Scene/ImageContent.h"
+#include "Scene/InterpolatedContent.h"
 #include "Scene/LayerOutput.h"
 #include "Scene/LuminanceCurveMapFilter.h"
 #include "Scene/MeshTransform.h"
@@ -451,6 +452,58 @@ void testImageContentDrawsFromAtlasAndStandaloneMipmaps() {
     contents = fixture.render();
     CHECK(nearRGBA(contents, 3, 3, {255, 0, 0, 255}));
     CHECK(nearRGBA(contents, 12, 3, {0, 255, 0, 255}));
+    requireNoValidationIssues(baseline);
+}
+
+class SolidImage final : public ImageSource {
+public:
+    SolidImage(double size, std::array<uint8_t, 4> bgra) : size_(size), bgra_(bgra) {}
+    Size pixelSize() const override { return {size_, size_}; }
+    bool rasterize(size_t width, size_t height, Size, std::vector<uint8_t> &pixels) const override {
+        pixels.resize(width * height * 4);
+        for (size_t index = 0; index < pixels.size(); ++index) {
+            pixels[index] = bgra_[index % 4];
+        }
+        return true;
+    }
+
+private:
+    double size_;
+    std::array<uint8_t, 4> bgra_;
+};
+
+// A crossfade gives the layer a new interpolated image every frame; none may be missing.
+void testInterpolatedImageContentDrawsEveryFrame() {
+    Fixture fixture;
+    const uint64_t baseline = fixture.device->validationIssueCount();
+    const auto from = std::make_shared<ImageContent>(
+        std::make_shared<SolidImage>(32, std::array<uint8_t, 4>{0, 0, 200, 200})
+    );
+    const auto to = std::make_shared<ImageContent>(
+        std::make_shared<SolidImage>(32, std::array<uint8_t, 4>{200, 0, 0, 200})
+    );
+    auto image = Fixture::layer(Rect(16, 16, 32, 32));
+    image->setContent(from);
+    fixture.root->addSublayer(image);
+    CHECK(nearRGBA(fixture.render(), 32, 32, {200, 0, 0, 200}));
+    for (int step = 1; step <= 10; ++step) {
+        const auto content = interpolateContents(from, to, step / 10.0);
+        CHECK_EQUAL(isInterpolatedImageContent(*content), step < 10);
+        image->setContent(content);
+        const ReadbackContents contents = fixture.render();
+        CHECK(nearRGBA(contents, 32, 32, {200 - 20 * step, 0, 20 * step, 200}));
+        CHECK(content->preparationState() == RenderState::Ready);
+    }
+
+    // Reversed halfway: the running mix stands for the image it was heading to.
+    image->setContent(interpolateContents(interpolateContents(from, to, 0.5), from, 0.5));
+    CHECK(nearRGBA(fixture.render(), 32, 32, {100, 0, 100, 200}));
+
+    // Below half size an image draws from a standalone mipmapped texture instead of the atlas.
+    auto minified = Fixture::layer(Rect(0, 0, 12, 12));
+    minified->setContent(interpolateContents(from, to, 0.25));
+    fixture.root->addSublayer(minified);
+    CHECK(nearRGBA(fixture.render(), 6, 6, {150, 0, 50, 200}));
     requireNoValidationIssues(baseline);
 }
 
@@ -1742,10 +1795,66 @@ void testGlassMarginsStayCleanAcrossScroll() {
     }
 }
 
+/// On a transparent window the glass must not hide what the window system shows below it.
+void testGlassOverTransparencyLeavesItsFill() {
+    for (const bool opaque : {false, true}) {
+        Fixture fixture;
+        const uint64_t baseline = fixture.device->validationIssueCount();
+        // The left half has a backdrop; the right half has one only in the opaque pass.
+        fixture.root->addSublayer(Fixture::layer(Rect(0, 0, 32, 64), Color{0, 0, 1, 1}));
+        if (opaque) {
+            fixture.root->addSublayer(Fixture::layer(Rect(32, 0, 32, 64), Color{0, 0, 0, 1}));
+        }
+        auto shape = std::make_shared<SDFLayer>();
+        shape->setFrame(Rect(4, 4, 56, 56));
+        shape->setEffect(SDFOutputEffect{});
+        shape->setCompositesInParent(false);
+        auto element = std::make_shared<SDFElementLayer>();
+        element->setFrame(Rect(4, 4, 48, 48));
+        element->setCornerRadius(12);
+        shape->addSublayer(element);
+        fixture.root->addSublayer(shape);
+        auto backdrop = std::make_shared<BackdropLayer>();
+        backdrop->setFrame(Rect(4, 4, 56, 56));
+        auto glass = std::make_shared<GlassBackgroundFilter>();
+        glass->setShape(shape);
+        glass->setInnerRefraction({0, 0});
+        glass->setFace({{1, 0, 1}, {1, 0, 0, 0.5f}, 1, 0});
+        glass->setKeyFillHighlight({0, 0, 0, 0, 0, 0, 0});
+        backdrop->setFilters({glass});
+        fixture.root->addSublayer(backdrop);
+        const ReadbackContents contents = fixture.render();
+        CHECK(nearRGBA(contents, 20, 32, {128, 0, 128, 255}));
+        // Half a red fill, premultiplied, over nothing or over black.
+        CHECK(nearRGBA(contents, 44, 32, {128, 0, 0, opaque ? 255 : 128}));
+        CHECK(nearRGBA(contents, 62, 62, {0, 0, 0, opaque ? 255 : 0}));
+        requireNoValidationIssues(baseline);
+    }
+}
+
+void testReleasedDeviceMemoryIsRebuilt() {
+    Fixture fixture;
+    const uint64_t baseline = fixture.device->validationIssueCount();
+    glassScene(fixture);
+    const ReadbackContents before = fixture.render();
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        fixture.renderer.releaseDeviceMemory();
+        CHECK(fixture.renderer.needsRedraw());
+        CHECK_EQUAL(fixture.device->retiredInFlightBytes(), 0u);
+        const ReadbackContents after = fixture.render();
+        for (uint32_t y = 0; y < 64; ++y) {
+            for (uint32_t x = 0; x < 64; ++x) {
+                CHECK(before.rgba(x, y) == after.rgba(x, y));
+            }
+        }
+    }
+    requireNoValidationIssues(baseline);
+}
+
 } // namespace
 
 int main() {
-    return iprtest::runTests({
+    return iprtest::runVulkanTests({
         {"EmptyRootClearsTheOutput", testEmptyRootClearsTheOutput},
         {"SolidLayersCompositeInOrder", testSolidLayersCompositeInOrder},
         {"RoundedBackgroundIsClipped", testRoundedBackgroundIsClipped},
@@ -1758,6 +1867,7 @@ int main() {
         {"PunchoutShadowLeavesTheLayerArea", testPunchoutShadowLeavesTheLayerArea},
         {"RotatedLayerIsProjected", testRotatedLayerIsProjected},
         {"ImageContentDrawsFromAtlasAndStandaloneMipmaps", testImageContentDrawsFromAtlasAndStandaloneMipmaps},
+        {"InterpolatedImageContentDrawsEveryFrame", testInterpolatedImageContentDrawsEveryFrame},
         {"FilledPathStrokeAndTranslucentAtlas", testFilledPathStrokeAndTranslucentAtlas},
         {"CornerMaskClipsSublayers", testCornerMaskClipsSublayers},
         {"BackdropInAMaskedCornerUnderProjection", testBackdropInAMaskedCornerUnderProjection},
@@ -1777,5 +1887,7 @@ int main() {
         {"GradientLayerAxialRadialAndConic", testGradientLayerAxialRadialAndConic},
         {"BackdropTracksLuma", testBackdropTracksLuma},
         {"GlassMarginsStayCleanAcrossScroll", testGlassMarginsStayCleanAcrossScroll},
+        {"GlassOverTransparencyLeavesItsFill", testGlassOverTransparencyLeavesItsFill},
+        {"ReleasedDeviceMemoryIsRebuilt", testReleasedDeviceMemoryIsRebuilt},
     });
 }

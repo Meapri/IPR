@@ -2367,6 +2367,9 @@ LayerRenderer::LayerRenderer(std::shared_ptr<Device> device)
 }
 
 LayerRenderer::~LayerRenderer() {
+    if (output_) {
+        output_->setChangeHandler(nullptr);
+    }
     if (device_) {
         device_->waitUntilIdle();
     }
@@ -2374,7 +2377,19 @@ LayerRenderer::~LayerRenderer() {
 }
 
 void LayerRenderer::setOutput(std::shared_ptr<RenderOutput> output) {
+    if (output_) {
+        output_->setChangeHandler(nullptr);
+    }
     output_ = std::move(output);
+    if (output_) {
+        output_->setChangeHandler([this](RenderOutput::Change change) {
+            if (change == RenderOutput::Change::Detached) {
+                releaseDeviceMemory();
+            } else {
+                setNeedsRedraw();
+            }
+        });
+    }
     logicalTargetSurface_.reset();
     logicalTargetImage_.reset();
     lastLogicalOutputImage_.reset();
@@ -2415,11 +2430,13 @@ bool LayerRenderer::prepare(VkFormat format) {
         intermediatePixelFormat(destinationPrecision(format)),
         device_->capabilities()
     );
-    return prepared && (
+    const bool preparedAll = prepared && (
         intermediate == VK_FORMAT_UNDEFINED ||
         intermediate == format ||
         prepareFormat(intermediate)
     );
+    device_->savePipelineCache();
+    return preparedAll;
 }
 
 void LayerRenderer::releaseTransientResources() {
@@ -2438,6 +2455,25 @@ void LayerRenderer::releaseTransientResources() {
         }
     }
     setNeedsRedraw();
+}
+
+void LayerRenderer::releaseDeviceMemory() {
+    // Completed submissions return what they retired before the pool is emptied.
+    device_->waitUntilIdle();
+    releaseTransientResources();
+    rootLayerDidChange();
+    lastLogicalOutputImage_.reset();
+    errorSurface_.reset();
+    errorImage_.reset();
+    transparentSurfaces_.clear();
+    zeroTiles_.clear();
+    retiredPersistentSurfaces_.clear();
+    surfaces_.endFrame();
+    uploads_.purge();
+    scratch_.purge();
+    device_->waitUntilIdle();
+    device_->imageMemory().trimEmptySlabs();
+    device_->savePipelineCache();
 }
 
 bool LayerRenderer::readbackOutputRGBA8(
@@ -2970,7 +3006,7 @@ void LayerRenderer::populateFrameMetrics(FrameMetrics &metrics, double frameStar
 }
 
 bool LayerRenderer::renderFrame() {
-    if (!device_ || !output_) {
+    if (!device_ || !output_ || !output_->isAttached()) {
         return false;
     }
     const std::shared_ptr<Layer> root = renderLayer();

@@ -94,6 +94,14 @@ double ringExpansion(const GlassBackgroundInputs &inputs) {
     return gaussianExpansionFactor(inputs.ringShadowOpacity * (1.0 - mask));
 }
 
+/// The low and high halves GLSL's `unpackUnorm2x16` reads.
+uint32_t packUnorm2x16(float low, float high) {
+    const auto unorm = [](float value) {
+        return static_cast<uint32_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 65535.0f));
+    };
+    return unorm(low) | (unorm(high) << 16);
+}
+
 } // namespace
 
 std::array<float, 20> yccComposite(float white, float black, float saturation, Color fill) {
@@ -394,7 +402,14 @@ glassBackgroundRender(const GlassBackgroundInputs &in, const GlassBackgroundCont
     if (context.skipsBaseLevel) {
         featureBits |= kGlassFlagSkipsBaseLevel;
     }
-    p.flags = {featureBits, 0u, 0u, 0u};
+    const Color &faceFill = in.faceColorMatrixFillColor;
+    const float fillOpacity = p.faceAndClamp[0];
+    p.flags = {
+        featureBits,
+        packUnorm2x16(faceFill.red * fillOpacity, faceFill.green * fillOpacity),
+        packUnorm2x16(faceFill.blue * fillOpacity, faceFill.alpha * fillOpacity),
+        0u,
+    };
 
     draw.sdfGrow = -(maxScale * static_cast<double>(rimOffset));
     draw.sdfShadowOutset = 2.0 * in.shadowRadius;

@@ -75,7 +75,9 @@ struct alignas(16) GlassBackgroundParams {
     std::array<float, 4> shadowBlend{};
     /// EDR tone hold: [opacity, distStart, distEnd, whiteLevel].
     std::array<float, 4> toneHold{};
-    /// Feature enable bitmask in flags[0].
+    /// Feature enable bitmask in flags[0]. The face's premultiplied fill in flags[1] (red in the low half,
+    /// green) and flags[2] (blue, alpha), as 16-bit unorms: all the glass draws where its backdrop is
+    /// transparent.
     std::array<uint32_t, 4> flags{};
 };
 

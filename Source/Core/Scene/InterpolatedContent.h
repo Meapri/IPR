@@ -30,4 +30,7 @@ std::shared_ptr<LayerContent> interpolateContents(
 /// The image an interpolated image is heading to, or `content` when it is not interpolated.
 std::shared_ptr<LayerContent> interpolationDestination(const std::shared_ptr<LayerContent> &content);
 
+/// Whether `content` is an interpolated image: an `ImageContent` of its own type.
+bool isInterpolatedImageContent(const LayerContent &content);
+
 } // namespace ipr

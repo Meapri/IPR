@@ -31,6 +31,7 @@ static const char *failureName(ValidityFailure f) {
         case ValidityFailure::CollinearOverlap: return "collinear overlap";
         case ValidityFailure::WindingOutOfRange: return "winding out of range";
     }
+    return "unknown";
 }
 
 // MARK: - Named arrangements

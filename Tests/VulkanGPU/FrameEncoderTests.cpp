@@ -260,7 +260,7 @@ void testRequiredImageUsages() {
 } // namespace
 
 int main() {
-    return iprtest::runTests({
+    return iprtest::runVulkanTests({
         {"ClearedDrawFillsTheOutput", testClearedDrawFillsTheOutput},
         {"LoadedDrawKeepsThePreviousFrame", testLoadedDrawKeepsThePreviousFrame},
         {"OpenDrawSuspendsEncodingUntilClosed", testOpenDrawSuspendsEncodingUntilClosed},

@@ -212,11 +212,20 @@ if(BUILD_TESTING)
     endforeach()
 endif()
 
+# Linux presents the Vulkan backend to Wayland surfaces.
+set(IPR_VULKAN_WAYLAND_DEFAULT OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(IPR_VULKAN_WAYLAND_DEFAULT ON)
+endif()
+option(IPR_VULKAN_WAYLAND "Build the Vulkan backend for Wayland" ${IPR_VULKAN_WAYLAND_DEFAULT})
+
 # Android builds the Vulkan native resource layer and its platform services without adding
 # dependencies to IPRCore. The Vulkan backend (Documentation/Backends.md) is built on them.
-if(ANDROID)
+if(ANDROID OR IPR_VULKAN_WAYLAND)
     add_subdirectory(Source/Platform/Vulkan)
-    add_subdirectory(Source/Platform/Android)
+    if(ANDROID)
+        add_subdirectory(Source/Platform/Android)
+    endif()
     if(BUILD_TESTING)
         find_program(IPR_GLSLC NAMES glslc HINTS
             "${ANDROID_NDK}/shader-tools/${ANDROID_HOST_TAG}"
@@ -243,7 +252,7 @@ if(ANDROID)
                 "${CMAKE_CURRENT_SOURCE_DIR}/Tests/VulkanGPU/Shaders/EncodedContentTest.frag"
             VERBATIM
         )
-        foreach(topic Device TexturePool FrameEncoder DeclarationAudit Renderer EncodedContent)
+        foreach(topic Device TexturePool FrameEncoder DeclarationAudit Renderer EncodedContent PipelineCache)
             add_executable(Vulkan${topic}Tests Tests/VulkanGPU/${topic}Tests.cpp)
             target_link_libraries(Vulkan${topic}Tests PRIVATE IPRVulkan IPRTestSupport)
             add_test(NAME Vulkan${topic}Tests COMMAND Vulkan${topic}Tests)
@@ -253,6 +262,9 @@ if(ANDROID)
             "${IPR_VULKAN_TEST_SHADER_OUT}/EncodedContentTest.frag.inc"
         )
         target_include_directories(VulkanEncodedContentTests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        if(IPR_VULKAN_WAYLAND)
+            add_subdirectory(Tests/Wayland)
+        endif()
     endif()
 endif()
 

@@ -262,6 +262,12 @@ vec3 unpremultiplySafe(vec4 color) {
     return color.rgb / max(color.a, kEps);
 }
 
+/// The coverage of a backdrop sample. Captures round opaque pixels down by up to one 8-bit level where they
+/// are filtered; those stay opaque.
+float backdropOpacity(float alpha) {
+    return alpha >= 254.0 / 255.0 ? 1.0 : saturate(alpha);
+}
+
 vec3 applyColorMatrix3x4(vec3 rgb, vec4 row0, vec4 row1, vec4 row2) {
     return vec3(dot(rgb, row0.xyz), dot(rgb, row1.xyz), dot(rgb, row2.xyz)) + vec3(row0.w, row1.w, row2.w);
 }
@@ -368,7 +374,10 @@ vec4 evaluateDropShadow(GlassSurface surface, bool skipsBaseLevel, out float sha
         );
         vec2 readUV = surface.sourceUV + shift * surface.uvAxis;
         float lod = blurSigmaToLod(params.shadowBackdrop.w, skipsBaseLevel);
-        vec3 straight = unpremultiplySafe(sampleBackdrop(readUV, lod, surface.sourceClamp));
+        vec4 read = sampleBackdrop(readUV, lod, surface.sourceClamp);
+        vec3 straight = unpremultiplySafe(read);
+        // A transparent backdrop has no color to contribute.
+        contribution *= backdropOpacity(read.a);
         vec3 matrixRGB = vec3(
             dot(straight, params.shadowMatrix0.xyz),
             dot(straight, params.shadowMatrix1.xyz),
@@ -413,7 +422,10 @@ vec4 evaluateFaceLayer(GlassSurface surface) {
         primarySample = sampleBackdrop(surface.sourceUV, lod, surface.sourceClamp);
     }
 
+    // The face is shaded as opaque glass over the backdrop's own color. `opacity` is how much backdrop there
+    // is to see through it.
     vec4 face = vec4(unpremultiplySafe(primarySample), 1.0);
+    float opacity = backdropOpacity(primarySample.a);
 
     if (hasBlurFill) {
         float fillLod = blurSigmaToLod(params.blurFill.x, skipsBaseLevel);
@@ -434,7 +446,9 @@ vec4 evaluateFaceLayer(GlassSurface surface) {
             vec2 outerUV = surface.sourceUV + outerShift * surface.uvAxis;
             vec4 outerSample =
                 sampleBackdrop(outerUV, blurSigmaToLod(outerSigma, skipsBaseLevel), surface.sourceClamp);
-            face = mix(face, vec4(unpremultiplySafe(outerSample), outerSample.a), params.outerAndBlur.z * mixFactor);
+            float outerWeight = params.outerAndBlur.z * mixFactor;
+            face.rgb = mix(face.rgb, unpremultiplySafe(outerSample), outerWeight);
+            opacity = mix(opacity, backdropOpacity(outerSample.a), outerWeight);
         }
     }
 
@@ -458,25 +472,36 @@ vec4 evaluateFaceLayer(GlassSurface surface) {
         }
     }
 
+    if (opacity < 1.0) {
+        // Where the surface itself is transparent, whatever the window system shows below is out of reach:
+        // the glass leaves only its fill over it.
+        vec4 fill = vec4(unpackUnorm2x16(params.flags.y), unpackUnorm2x16(params.flags.z));
+        face = mix(fill, face, opacity);
+    }
     return face;
 }
 
 vec4 applyRimLighting(vec4 composited, float highlight, GlassSurface surface) {
     vec3 rgb = composited.rgb;
     vec3 backdrop = vec3(0.0);
+    float opacity = 1.0;
     if (composited.a < 1.0) {
-        backdrop = unpremultiplySafe(sampleBackdrop(surface.sourceUV, 0.0, surface.sourceClamp));
+        vec4 below = sampleBackdrop(surface.sourceUV, 0.0, surface.sourceClamp);
+        opacity = backdropOpacity(below.a);
+        // Premultiplied: what blending leaves of the destination under this draw.
+        backdrop = unpremultiplySafe(below) * opacity;
         vec3 exterior = backdrop;
         float faceOpacity = params.faceAndClamp.x;
         if (faceOpacity > 0.0) {
-            vec3 transferred = applyFaceTransfer(backdrop);
+            vec3 transferred = applyFaceTransfer(unpremultiplySafe(below)) * opacity;
             exterior = mix(backdrop, transferred, faceOpacity * highlight);
         }
         rgb = exterior * (1.0 - composited.a) + composited.rgb;
     }
     float bias = params.rimStyle.x * highlight;
     vec3 lit = bias < 0.0 ? (rgb * exp(2.0 * bias)) : (vec3(1.0) - (vec3(1.0) - rgb) * exp(-2.0 * bias));
-    float extension = params.rimStyle.y * highlight;
+    // The exterior stroke redraws the backdrop it lights, as far as there is any.
+    float extension = params.rimStyle.y * highlight * opacity;
     float litAlpha = composited.a + (1.0 - composited.a) * extension;
     return vec4(lit - (1.0 - litAlpha) * backdrop, litAlpha);
 }

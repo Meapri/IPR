@@ -119,7 +119,7 @@ void testSurfacesDescribeImagesAndAliasLeadingLevels() {
 } // namespace
 
 int main() {
-    return iprtest::runTests({
+    return iprtest::runVulkanTests({
         {"PooledImagesShareSampledAndRenderTargetClass", testPooledImagesShareSampledAndRenderTargetClass},
         {"MissingFormatsReportOnceAndReturnNull", testMissingFormatsReportOnceAndReturnNull},
         {"MipmappedImagesHaveExactExtentAndFullChain", testMipmappedImagesHaveExactExtentAndFullChain},

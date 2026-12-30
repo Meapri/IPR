@@ -25,13 +25,14 @@ namespace iprtest {
 
 /// Shared Vulkan device for all test cases in a GPU test executable. Requests Khronos validation and
 /// synchronization validation whenever the layer is present in `VK_LAYER_PATH`.
-inline std::shared_ptr<ipr::vulkan::Device> sharedDevicePtr() {
+inline std::shared_ptr<ipr::vulkan::Device> &sharedDevicePtr() {
     static std::shared_ptr<ipr::vulkan::Device> device = [] {
         const char *required = std::getenv("IPR_REQUIRE_VALIDATION_LAYERS");
         const bool mustValidate = required && required[0] == '1';
         ipr::vulkan::Device::Options options;
         options.enablesValidation = true;
         options.enablesSurfaceExtensions = false;
+        options.pipelineCachePath.clear();
         std::shared_ptr<ipr::vulkan::Device> created;
         if (mustValidate) {
             created = ipr::vulkan::Device::create(options);
@@ -53,6 +54,22 @@ inline std::shared_ptr<ipr::vulkan::Device> sharedDevicePtr() {
 
 inline ipr::vulkan::Device &sharedDevice() {
     return *sharedDevicePtr();
+}
+
+/// Runs the cases and destroys the shared device before `main` returns: during exit the validation layer
+/// and driver may already have destroyed statics that destroying a device uses. `releaseResources` runs
+/// before that, for objects the cases keep on the device.
+inline int runVulkanTests(std::initializer_list<TestCase> tests, void (*releaseResources)() = nullptr) {
+    const int result = runTests(tests);
+    if (releaseResources) {
+        releaseResources();
+    }
+    try {
+        sharedDevicePtr().reset();
+    } catch (const std::exception &) {
+        // No device could be created, which the cases reported.
+    }
+    return result;
 }
 
 /// Fails the case if Khronos validation reported any warning or error since `baseline`.

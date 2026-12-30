@@ -202,11 +202,17 @@ struct ColorEncoder {
     }
 };
 
+std::shared_ptr<ColorEncoder> colorEncoder;
+
 void registerColorEncoder(Device &device) {
-    static std::shared_ptr<ColorEncoder> encoder = std::make_shared<ColorEncoder>(device);
+    if (!colorEncoder) {
+        colorEncoder = std::make_shared<ColorEncoder>(device);
+    }
     ContentEncoder registration;
-    registration.encode = [held = encoder](const ContentEncoderArguments &arguments) {
-        held->encode(arguments);
+    registration.encode = [held = std::weak_ptr<ColorEncoder>(colorEncoder)](const ContentEncoderArguments &arguments) {
+        if (const auto encoder = held.lock()) {
+            encoder->encode(arguments);
+        }
     };
     registerContentEncoder(device.device(), "color", std::move(registration));
 }
@@ -399,7 +405,7 @@ void testNewParameterBlockDrawsTheNextFrame() {
 } // namespace
 
 int main() {
-    return iprtest::runTests({
+    return iprtest::runVulkanTests({
         {"EncoderOutputCompositesLikeContents", testEncoderOutputCompositesLikeContents},
         {"DestinationInLayerMasksEncodedContent", testDestinationInLayerMasksEncodedContent},
         {"FilterAppliesToEncodedContent", testFilterAppliesToEncodedContent},
@@ -407,5 +413,5 @@ int main() {
         {"LuminanceAlphaContentReadsAsPremultipliedGray", testLuminanceAlphaContentReadsAsPremultipliedGray},
         {"TenBitAndOpaqueContentsAreOpaque", testTenBitAndOpaqueContentsAreOpaque},
         {"NewParameterBlockDrawsTheNextFrame", testNewParameterBlockDrawsTheNextFrame},
-    });
+    }, [] { colorEncoder.reset(); });
 }
