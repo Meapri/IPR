@@ -708,6 +708,21 @@ Device::SubmissionOptions WindowOutput::submissionOptions() const {
 }
 
 void WindowOutput::cancelAcquire() {
+    if (hasAcquiredImage_ && activeAcquireSemaphore_ != VK_NULL_HANDLE) {
+        // Only a present gives an image back. Kept, each dropped frame would cost one until none is left to
+        // acquire, so the next frame gets a new swapchain. The semaphore is signaled with nobody waiting for
+        // it, so it cannot be acquired with again either: it goes with the swapchain.
+        needsSwapchainRecreation_ = true;
+        const auto slot = std::find(acquireSemaphores_.begin(), acquireSemaphores_.end(), activeAcquireSemaphore_);
+        VkSemaphoreCreateInfo semInfo{};
+        semInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        VkSemaphore replacement = VK_NULL_HANDLE;
+        if (slot != acquireSemaphores_.end() &&
+            vkCreateSemaphore(device_.device(), &semInfo, nullptr, &replacement) == VK_SUCCESS) {
+            renderFinishedSemaphores_.push_back(*slot);
+            *slot = replacement;
+        }
+    }
     hasAcquiredImage_ = false;
     activeAcquireSemaphore_ = VK_NULL_HANDLE;
 }
@@ -755,8 +770,12 @@ bool WindowOutput::present() {
         }
         return result == VK_SUBOPTIMAL_KHR;
     }
-    if (result != VK_SUCCESS && presentFence != VK_NULL_HANDLE) {
-        presentFenceArmed_[acquiredIndex_] = false;
+    if (result != VK_SUCCESS) {
+        // The image was not handed over and cannot be presented again.
+        needsSwapchainRecreation_ = true;
+        if (presentFence != VK_NULL_HANDLE) {
+            presentFenceArmed_[acquiredIndex_] = false;
+        }
     }
     return result == VK_SUCCESS;
 }
