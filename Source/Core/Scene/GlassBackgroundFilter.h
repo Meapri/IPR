@@ -43,6 +43,8 @@ public:
     GlassBlurFill blurFill() const;
     bool setBlurFill(GlassBlurFill value);
     bool hasBlurFill() const;
+    /// Makes the blur fill grow from the outline inwards, see `GlassBackgroundInputs::blurFillRampDepth`.
+    bool setBlurFillRamp(double rimRadius, double depth);
     GlassRingShadow ringShadow() const;
     bool setRingShadow(GlassRingShadow value);
     bool hasRingShadow() const;

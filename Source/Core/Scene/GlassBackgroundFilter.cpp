@@ -155,6 +155,13 @@ bool GlassBackgroundFilter::setBlurFill(GlassBlurFill value) {
     return setInputs(next);
 }
 
+bool GlassBackgroundFilter::setBlurFillRamp(double rimRadius, double depth) {
+    auto next = inputs_;
+    next.blurFillRimRadius = std::max(0.0, finiteOr(rimRadius, inputs_.blurFillRimRadius));
+    next.blurFillRampDepth = std::max(0.0, finiteOr(depth, inputs_.blurFillRampDepth));
+    return setInputs(next);
+}
+
 bool GlassBackgroundFilter::hasBlurFill() const {
     return inputs_.blurFillDarkenOpacity > 0 || inputs_.blurFillLightenOpacity > 0 || inputs_.blurFillNormalOpacity > 0;
 }

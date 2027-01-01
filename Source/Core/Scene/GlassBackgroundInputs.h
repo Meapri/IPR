@@ -40,6 +40,11 @@ struct GlassBackgroundInputs {
     double blurFillDarkenOpacity = 0;
     double blurFillLightenOpacity = 0;
     double blurFillNormalOpacity = 0;
+    // A blur fill without a seam: refracted like the face, `blurFillRimRadius` wide at the outline and
+    // `blurFillBlurRadius` from `blurFillRampDepth` on. The face's own blur then goes by the depth of the pixel,
+    // not of what it shows. A depth of 0 leaves the plain fill: unrefracted and of one width. Vulkan only.
+    double blurFillRimRadius = 0;
+    double blurFillRampDepth = 0;
     double bleedAmount = 400;
     double bleedHeight = 500;
     double bleedBlurRadius = 100;

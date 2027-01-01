@@ -335,8 +335,8 @@ glassBackgroundRender(const GlassBackgroundInputs &in, const GlassBackgroundCont
     p.rimStyle = {
         static_cast<float>(in.keyFillHighlightColorBias),
         rimOffset < 0.0f ? 1.0f : 0.0f,
-        0.0f,
-        0.0f,
+        static_cast<float>(in.blurFillRimRadius) * blurScale,
+        static_cast<float>(in.blurFillRampDepth),
     };
 
     const float ringOpacity = clamp01(static_cast<float>(in.ringShadowOpacity));

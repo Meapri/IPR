@@ -57,7 +57,7 @@ struct alignas(16) GlassBackgroundParams {
     std::array<float, 4> directions{};
     /// Rim highlight geometry: [height, offset, cosSpread, amount].
     std::array<float, 4> rimGeometry{};
-    /// Rim highlight styling: [colorBias, exteriorExtendFlag, 0, 0].
+    /// Rim highlight styling, and the blur fill's ramp: [colorBias, exteriorExtendFlag, fillRimRadius, fillRampDepth].
     std::array<float, 4> rimStyle{};
     /// Ring shadow geometry: [offsetX, offsetY, strokeWidth, blurRadius].
     std::array<float, 4> ringGeometry{};

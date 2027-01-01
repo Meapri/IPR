@@ -403,13 +403,19 @@ vec4 evaluateFaceLayer(GlassSurface surface) {
 
     float depth = -surface.distance;
     float baseSigma = params.outerAndBlur.w;
+    float rampDepth = params.rimStyle.w;
+    vec2 fillUV = surface.sourceUV;
     vec4 primarySample;
 
     if (hasRefraction || hasDispersion) {
         float innerShift = bevelDisplacement(depth, 0.0, params.refraction.x, params.refraction.y);
-        float sigma = evaluateLayeredBlurSigma(surface.distance + innerShift, params.blurDistances, params.blurWidths, baseSigma);
+        float blurDistance = rampDepth > 0.0 ? surface.distance : surface.distance + innerShift;
+        float sigma = evaluateLayeredBlurSigma(blurDistance, params.blurDistances, params.blurWidths, baseSigma);
         float lod = blurSigmaToLod(sigma, skipsBaseLevel);
         vec2 refractedUV = surface.sourceUV + innerShift * surface.uvAxis;
+        if (rampDepth > 0.0) {
+            fillUV = refractedUV;
+        }
         if (hasDispersion) {
             float amp = bevelDisplacement(depth, params.dispersion.z, params.dispersion.x, params.dispersion.y);
             vec2 dispDir = dispersionAxisUV(surface.normal, params.directions.xy, params.uvMatrix);
@@ -428,8 +434,14 @@ vec4 evaluateFaceLayer(GlassSurface surface) {
     float opacity = backdropOpacity(primarySample.a);
 
     if (hasBlurFill) {
-        float fillLod = blurSigmaToLod(params.blurFill.x, skipsBaseLevel);
-        vec3 fillRGB = unpremultiplySafe(sampleBackdrop(surface.sourceUV, fillLod, surface.sourceClamp));
+        float fillSigma = params.blurFill.x;
+        if (rampDepth > 0.0) {
+            float deep = saturate(depth / rampDepth);
+            deep = deep * deep * deep * (deep * (deep * 6.0 - 15.0) + 10.0);
+            fillSigma = mix(params.rimStyle.z, fillSigma, deep);
+        }
+        float fillLod = blurSigmaToLod(fillSigma, skipsBaseLevel);
+        vec3 fillRGB = unpremultiplySafe(sampleBackdrop(fillUV, fillLod, surface.sourceClamp));
         float darken = params.blurFill.y;
         float lighten = params.blurFill.z;
         vec3 blended =
