@@ -14,6 +14,10 @@ namespace ipr::vulkan {
 namespace {
 
 constexpr const char *kCategory = "VulkanUploadArena";
+// Release large transient staging chunks (e.g. wallpaper or full-atlas uploads) as soon as their
+// GPU submission completes, and bound retained warm upload chunks so RSS/VRAM never ratchets up.
+constexpr VkDeviceSize kMaxRetainedChunkBytes = 2u * 1024u * 1024u;
+constexpr VkDeviceSize kMaxRetainedTotalBytes = 4u * 1024u * 1024u;
 
 size_t alignUp(size_t value, size_t alignment) {
     if (alignment <= 1) {
@@ -140,17 +144,29 @@ BufferAllocation UploadArena::allocate(const void *data, size_t size, size_t ali
         }
     }
 
+    size_t bestIndex = poolState_->freeChunks.size();
+    VkDeviceSize bestCapacity = 0;
+    const VkDeviceSize maxReasonableCapacity = std::max<VkDeviceSize>(
+        static_cast<VkDeviceSize>(size) * 4u,
+        static_cast<VkDeviceSize>(minimumChunkBytes_) * 4u
+    );
     for (size_t index = 0; index < poolState_->freeChunks.size(); ++index) {
-        if (poolState_->freeChunks[index].capacity >= size) {
-            Chunk reused = poolState_->freeChunks[index];
-            poolState_->freeChunks.erase(poolState_->freeChunks.begin() + static_cast<ptrdiff_t>(index));
-            reused.cursor = size;
-            if (data && reused.mapped) {
-                std::memcpy(reused.mapped, data, size);
-            }
-            activeChunks_.push_back(reused);
-            return {reused.buffer, 0, size, reused.mapped};
+        const VkDeviceSize cap = poolState_->freeChunks[index].capacity;
+        if (cap >= size && cap <= maxReasonableCapacity &&
+            (bestIndex == poolState_->freeChunks.size() || cap < bestCapacity)) {
+            bestIndex = index;
+            bestCapacity = cap;
         }
+    }
+    if (bestIndex < poolState_->freeChunks.size()) {
+        Chunk reused = poolState_->freeChunks[bestIndex];
+        poolState_->freeChunks.erase(poolState_->freeChunks.begin() + static_cast<ptrdiff_t>(bestIndex));
+        reused.cursor = size;
+        if (data && reused.mapped) {
+            std::memcpy(reused.mapped, data, size);
+        }
+        activeChunks_.push_back(reused);
+        return {reused.buffer, 0, size, reused.mapped};
     }
 
     Chunk created{};
@@ -212,14 +228,7 @@ void UploadArena::endFrame() {
     VkDevice vkDevice = device_.device();
     std::shared_ptr<PoolState> state = poolState_;
     device_.retire([vkDevice, state, used = std::move(used)]() mutable {
-        if (state->alive) {
-            for (Chunk &chunk : used) {
-                chunk.cursor = 0;
-                state->freeChunks.push_back(chunk);
-            }
-            return;
-        }
-        for (Chunk &chunk : used) {
+        const auto freeNow = [&](Chunk &chunk) {
             if (chunk.mapped && chunk.memory != VK_NULL_HANDLE) {
                 vkUnmapMemory(vkDevice, chunk.memory);
             }
@@ -229,6 +238,26 @@ void UploadArena::endFrame() {
             if (chunk.memory != VK_NULL_HANDLE) {
                 vkFreeMemory(vkDevice, chunk.memory, nullptr);
             }
+        };
+        if (state->alive) {
+            VkDeviceSize retainedBytes = 0;
+            for (const Chunk &existing : state->freeChunks) {
+                retainedBytes += existing.capacity;
+            }
+            for (Chunk &chunk : used) {
+                if (chunk.capacity <= kMaxRetainedChunkBytes &&
+                    retainedBytes + chunk.capacity <= kMaxRetainedTotalBytes) {
+                    chunk.cursor = 0;
+                    retainedBytes += chunk.capacity;
+                    state->freeChunks.push_back(chunk);
+                } else {
+                    freeNow(chunk);
+                }
+            }
+            return;
+        }
+        for (Chunk &chunk : used) {
+            freeNow(chunk);
         }
     });
 }

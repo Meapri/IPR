@@ -76,6 +76,12 @@ public:
     /// `VkPipelineCache` warm.
     void trimTransientResources();
 
+    /// Non-blocking trim for visible surfaces at rest: when no GPU submissions are in flight,
+    /// releases frame-transient pooled textures, upload/scratch arenas, descriptor pools,
+    /// auxiliary attachments, and empty VRAM slabs, and persists any newly compiled pipelines
+    /// without invalidating atlases, swapchain, or requesting a redraw.
+    void trimIdleResources();
+
     /// Frees every image and buffer the renderer can rebuild from the layer tree, including atlases and
     /// cached rasters, once the GPU is done with them. Pipelines stay. The output's window being detached
     /// does this, so hidden surfaces cost no image memory; the next frame redraws everything.

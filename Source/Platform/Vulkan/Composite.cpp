@@ -432,70 +432,19 @@ bool CompositePipelines::ensureInitialized() {
 
 bool CompositePipelines::prepare(VkFormat format) {
     bool prepared = true;
-    for (const CompositingMode mode : {CompositingMode::SourceOver, CompositingMode::DestinationOut}) {
-        for (size_t variant = 0; variant < rendering::kCompositeVariantCount; ++variant) {
-            for (const bool solid : {false, true}) {
-                prepared = pipeline(format, mode, static_cast<CompositeVariant>(variant), solid, false, false) != VK_NULL_HANDLE &&
-                    prepared;
-            }
+    // Prewarm only the core standard-pass composite pipelines needed on the very first frame;
+    // specialized blend modes, effects, and programmable-blend variants compile lazily on first
+    // use and persist in VkPipelineCache.
+    for (const CompositeVariant variant :
+         {CompositeVariant::Plain, CompositeVariant::CircularClip, CompositeVariant::ContinuousClip}) {
+        for (const bool solid : {false, true}) {
+            prepared = pipeline(format, CompositingMode::SourceOver, variant, solid, false, false) != VK_NULL_HANDLE &&
+                prepared;
         }
     }
     for (const bool solid : {false, true}) {
         prepared = pipeline(format, CompositingMode::SourceOver, CompositeVariant::Plain, solid, true, false) != VK_NULL_HANDLE &&
             prepared;
-    }
-    // Prewarm mipmapped pipelines (wallpapers/photos) and common extended composite pipelines.
-    for (size_t variant = 0; variant < rendering::kCompositeVariantCount; ++variant) {
-        pipeline(format, CompositingMode::SourceOver, static_cast<CompositeVariant>(variant), false, false, true);
-    }
-    pipeline(format, CompositingMode::SourceOver, CompositeVariant::Plain, false, true, true);
-    pipeline(format, CompositingMode::DestinationIn, CompositeVariant::Plain, false, false, false);
-    pipeline(format, CompositingMode::Multiply, CompositeVariant::Plain, false, false, false);
-    shadowPipeline(format, CompositingMode::SourceOver, false);
-    shadowPipeline(format, CompositingMode::SourceOver, true);
-    colorMatrixPipeline(format, CompositingMode::SourceOver, false);
-    colorMatrixPipeline(format, CompositingMode::SourceOver, true);
-    gradientPipeline(format, CompositingMode::SourceOver);
-    gradientPipeline(format, CompositingMode::DestinationIn);
-    maskedPipeline(format, CompositingMode::SourceOver, false);
-    maskedPipeline(format, CompositingMode::SourceOver, true);
-    for (uint32_t kind = 0; kind < 4; ++kind) {
-        sdfEffectPipeline(format, CompositingMode::SourceOver, kind);
-    }
-    if (device_.capabilities().supportsRasterizationOrderColorAttachmentAccess) {
-        std::vector<RenderPassMode> modes{RenderPassMode::programmableBlend};
-        if (device_.capabilities().supportsIndependentBlend) {
-            modes.push_back(RenderPassMode::cornerMaskAttachment);
-        }
-        for (const RenderPassMode passMode : modes) {
-            for (const CompositingMode mode : {CompositingMode::SourceOver, CompositingMode::DestinationOut}) {
-                for (size_t variant = 0; variant < rendering::kCompositeVariantCount; ++variant) {
-                    for (const bool solid : {false, true}) {
-                        pipeline(format, mode, static_cast<CompositeVariant>(variant), solid, false, false, passMode);
-                    }
-                }
-            }
-            for (const bool solid : {false, true}) {
-                pipeline(format, CompositingMode::SourceOver, CompositeVariant::Plain, solid, true, false, passMode);
-            }
-            for (size_t variant = 0; variant < rendering::kCompositeVariantCount; ++variant) {
-                pipeline(format, CompositingMode::SourceOver, static_cast<CompositeVariant>(variant), false, false, true, passMode);
-            }
-            pipeline(format, CompositingMode::SourceOver, CompositeVariant::Plain, false, true, true, passMode);
-            pipeline(format, CompositingMode::DestinationIn, CompositeVariant::Plain, false, false, false, passMode);
-            pipeline(format, CompositingMode::Multiply, CompositeVariant::Plain, false, false, false, passMode);
-            shadowPipeline(format, CompositingMode::SourceOver, false, passMode);
-            shadowPipeline(format, CompositingMode::SourceOver, true, passMode);
-            colorMatrixPipeline(format, CompositingMode::SourceOver, false, passMode);
-            colorMatrixPipeline(format, CompositingMode::SourceOver, true, passMode);
-            gradientPipeline(format, CompositingMode::SourceOver, passMode);
-            gradientPipeline(format, CompositingMode::DestinationIn, passMode);
-            maskedPipeline(format, CompositingMode::SourceOver, false, passMode);
-            maskedPipeline(format, CompositingMode::SourceOver, true, passMode);
-            for (uint32_t kind = 0; kind < 4; ++kind) {
-                sdfEffectPipeline(format, CompositingMode::SourceOver, kind, passMode);
-            }
-        }
     }
     return prepared;
 }

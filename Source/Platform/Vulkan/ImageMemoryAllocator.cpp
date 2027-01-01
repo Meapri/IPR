@@ -16,15 +16,15 @@ constexpr VkDeviceSize kMinimumImageAlignment = 4096;
 // from larger render targets so a tiny image on an always-visible surface can never pin a 4-16 MiB
 // render-target slab after panels hide.
 constexpr VkDeviceSize kSmallAllocationLimit = 256u * 1024u;
-constexpr VkDeviceSize kSmallInitialSlabSize = 2u * 1024u * 1024u;
-constexpr VkDeviceSize kSmallDefaultSlabSize = 2u * 1024u * 1024u;
-constexpr VkDeviceSize kSmallSlabSizeStep = 2u * 1024u * 1024u;
-constexpr VkDeviceSize kLargeInitialSlabSize = 8u * 1024u * 1024u;
+constexpr VkDeviceSize kSmallInitialSlabSize = 512u * 1024u;
+constexpr VkDeviceSize kSmallDefaultSlabSize = 1u * 1024u * 1024u;
+constexpr VkDeviceSize kSmallSlabSizeStep = 512u * 1024u;
+constexpr VkDeviceSize kLargeInitialSlabSize = 4u * 1024u * 1024u;
 constexpr VkDeviceSize kLargeDefaultSlabSize = 8u * 1024u * 1024u;
 constexpr VkDeviceSize kLargeSlabSizeStep = 4u * 1024u * 1024u;
 constexpr VkDeviceSize kMaxSuballocatedSize = 8u * 1024u * 1024u;
-constexpr VkDeviceSize kMaxWarmEmptySmallBytesPerType = 2u * 1024u * 1024u;
-constexpr VkDeviceSize kMaxWarmEmptyLargeBytesPerType = 16u * 1024u * 1024u;
+constexpr VkDeviceSize kMaxWarmEmptySmallBytesPerType = 1u * 1024u * 1024u;
+constexpr VkDeviceSize kMaxWarmEmptyLargeBytesPerType = 8u * 1024u * 1024u;
 constexpr VkMemoryPropertyFlags kUnsupportedMemoryFlags =
     VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD;
 

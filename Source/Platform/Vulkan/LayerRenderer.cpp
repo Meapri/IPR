@@ -2431,30 +2431,17 @@ Size LayerRenderer::pixelSize() const {
 
 bool LayerRenderer::prepare(VkFormat format) {
     auto prepareFormat = [&](VkFormat targetFormat) -> bool {
-        const bool prepared = composites_.prepare(targetFormat);
-        projections_.pipeline(targetFormat);
-        meshes_.pipeline(targetFormat);
-        cornerMasks_.hasPipelines(targetFormat);
-        if (device_->capabilities().supportsRasterizationOrderColorAttachmentAccess) {
-            if (device_->capabilities().supportsIndependentBlend) {
-                cornerMasks_.hasAliasedPipelines(targetFormat);
-            }
-            cornerMasks_.hasPackedPipelines(targetFormat, CornerMaskRestore::texture);
-        }
-        backdropCopies_.prepare(targetFormat);
-        filters_.prepare(targetFormat);
-        blurs_.prepare(targetFormat);
-        variableBlurs_.prepare(targetFormat);
-        glass_.prepare(targetFormat);
-        sdfFields_.prepare(targetFormat);
-        return prepared;
+        return composites_.prepare(targetFormat);
     };
-    backdropLuma_.prepare();
     const bool prepared = prepareFormat(format);
-    const VkFormat intermediate = imageFormat(
-        intermediatePixelFormat(destinationPrecision(format)),
-        device_->capabilities()
-    );
+    const VkImageUsageFlags baseUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    const VkFormat intermediate = (isUnorm8Format(format) &&
+        device_->capabilities().supportsFormat(format, baseUsage, true))
+        ? format
+        : imageFormat(
+              intermediatePixelFormat(destinationPrecision(format)),
+              device_->capabilities()
+          );
     const bool preparedAll = prepared && (
         intermediate == VK_FORMAT_UNDEFINED ||
         intermediate == format ||
@@ -2498,6 +2485,34 @@ void LayerRenderer::trimTransientResources() {
     descriptors_.purge();
     device_->waitUntilIdle();
     device_->imageMemory().trimEmptySlabs();
+}
+
+void LayerRenderer::trimIdleResources() {
+    if (!device_) {
+        return;
+    }
+    device_->pollCompletedSubmissions();
+    if (device_->inFlightSubmissionCount() > 0) {
+        return;
+    }
+    frameBuilder_.discardBackdropBuffers();
+    frameTarget_.reset();
+    frameTargetImage_.reset();
+    logicalTargetSurface_.reset();
+    logicalTargetImage_.reset();
+    encoder_.releaseTransientResources();
+    frameBuilder_.rasterCache().clear();
+    frameBuilder_.sdfSurfaceCache().clear();
+    backdropLuma_.releaseTransientResources();
+    retiredPersistentSurfaces_.clear();
+    pool_.purge();
+    uploads_.purge();
+    scratch_.purge();
+    descriptors_.purge();
+    surfaces_.endFrame();
+    device_->pollCompletedSubmissions();
+    device_->imageMemory().trimEmptySlabs();
+    device_->savePipelineCache();
 }
 
 void LayerRenderer::releaseDeviceMemory() {

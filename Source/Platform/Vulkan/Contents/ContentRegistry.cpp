@@ -201,33 +201,12 @@ public:
         if (sourceSize.width <= 0 || sourceSize.height <= 0) {
             return false;
         }
-        if (!makeNativeBitmap(width, height)) {
+        if (!content_.copyPixels(width, height, pixels) || pixels.size() < width * height * 4) {
+            pixels.clear();
             return false;
         }
-        opaque_ = nativeBitmapOpaque_;
-        pixels = nativeBitmap_;
-        return pixels.size() >= width * height * 4;
-    }
-
-    std::span<const uint8_t> rasterizedPixelsView(
-        size_t width,
-        size_t height,
-        const std::optional<Rect> &region
-    ) override {
-        refreshRevision();
-        if (region || width == 0 || height == 0 || !content_.source()) {
-            return {};
-        }
-        const Size sourceSize = content_.source()->pixelSize();
-        if (sourceSize.width <= 0 || sourceSize.height <= 0) {
-            return {};
-        }
-        if (!makeNativeBitmap(width, height) || nativeBitmap_.size() < width * height * 4) {
-            opaque_ = false;
-            return {};
-        }
-        opaque_ = nativeBitmapOpaque_;
-        return std::span<const uint8_t>(nativeBitmap_.data(), width * height * 4);
+        opaque_ = content_.source()->isOpaque() && allPixelsOpaque(pixels);
+        return true;
     }
 
     rendering::SurfaceRef standaloneSurface(Size targetPixelSize, ContentContext &context) override {
@@ -250,10 +229,13 @@ public:
 
         const size_t width = static_cast<size_t>(sourceSize.width);
         const size_t height = static_cast<size_t>(sourceSize.height);
-        if (width == 0 || height == 0 || !makeNativeBitmap(width, height)) {
+        std::vector<uint8_t> uploadPixels;
+        if (width == 0 || height == 0 || !content_.copyPixels(width, height, uploadPixels) ||
+            uploadPixels.size() < width * height * 4) {
             content_.setPreparationState(RenderState::Failed);
             return nullptr;
         }
+        const bool isBitmapOpaque = content_.source()->isOpaque() && allPixelsOpaque(uploadPixels);
 
         const DeviceCapabilities &capabilities = context.device.capabilities();
         const VkFormat format = cpuBGRAImageFormat(capabilities);
@@ -288,16 +270,12 @@ public:
             return nullptr;
         }
 
-        const uint8_t *uploadData = nativeBitmap_.data();
-        std::vector<uint8_t> swapped;
         if (format == VK_FORMAT_R8G8B8A8_UNORM) {
-            swapped = nativeBitmap_;
-            swapBGRA8AndRGBA8(swapped);
-            uploadData = swapped.data();
+            swapBGRA8AndRGBA8(uploadPixels);
         }
 
         auto staged = context.staging.stage(
-            uploadData,
+            uploadPixels.data(),
             descriptor.width,
             descriptor.height,
             4,
@@ -321,7 +299,7 @@ public:
             context.encoder.appendBlit({rendering::BlitStep::generateMipmaps(surface)});
         }
 
-        opaque_ = nativeBitmapOpaque_;
+        opaque_ = isBitmapOpaque;
         content_.setPreparationState(RenderState::Ready);
         mipmappedImage_ = std::move(mipImage);
         mipmappedSurface_ = std::move(surface);
@@ -331,9 +309,6 @@ public:
     void releaseTransientResources() override {
         mipmappedSurface_.reset();
         mipmappedImage_.reset();
-        nativeBitmap_.clear();
-        nativeBitmap_.shrink_to_fit();
-        nativeBitmapOpaque_ = false;
     }
 
     void discardUnrenderedTextures() override {
@@ -350,34 +325,12 @@ private:
         if (revision_ != content_.revision()) {
             mipmappedSurface_.reset();
             mipmappedImage_.reset();
-            nativeBitmap_.clear();
-            nativeBitmapOpaque_ = false;
             revision_ = content_.revision();
         }
     }
 
-    bool makeNativeBitmap(size_t width, size_t height) {
-        if (!nativeBitmap_.empty() && nativeBitmapWidth_ == width && nativeBitmapHeight_ == height) {
-            return true;
-        }
-        nativeBitmap_.clear();
-        if (!content_.copyPixels(width, height, nativeBitmap_) || nativeBitmap_.size() < width * height * 4) {
-            nativeBitmap_.clear();
-            nativeBitmapOpaque_ = false;
-            return false;
-        }
-        nativeBitmapWidth_ = width;
-        nativeBitmapHeight_ = height;
-        nativeBitmapOpaque_ = content_.source()->isOpaque() && allPixelsOpaque(nativeBitmap_);
-        return true;
-    }
-
     ipr::ImageContent &content_;
     uint64_t revision_ = std::numeric_limits<uint64_t>::max();
-    std::vector<uint8_t> nativeBitmap_;
-    size_t nativeBitmapWidth_ = 0;
-    size_t nativeBitmapHeight_ = 0;
-    bool nativeBitmapOpaque_ = false;
     bool opaque_ = false;
     std::shared_ptr<Image> mipmappedImage_;
     rendering::SurfaceRef mipmappedSurface_;

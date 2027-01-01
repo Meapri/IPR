@@ -13,6 +13,7 @@ namespace {
 
 constexpr const char *kCategory = "VulkanDescriptorArena";
 constexpr uint32_t kSetsPerPool = 256;
+constexpr size_t kMaxRetainedPools = 3;
 
 } // namespace
 
@@ -199,8 +200,12 @@ void DescriptorArena::endFrame() {
     device_.retire([vkDevice, state, used = std::move(used)]() mutable {
         if (state->alive) {
             for (VkDescriptorPool pool : used) {
-                vkResetDescriptorPool(vkDevice, pool, 0);
-                state->freePools.push_back(pool);
+                if (state->freePools.size() < kMaxRetainedPools) {
+                    vkResetDescriptorPool(vkDevice, pool, 0);
+                    state->freePools.push_back(pool);
+                } else if (pool != VK_NULL_HANDLE) {
+                    vkDestroyDescriptorPool(vkDevice, pool, nullptr);
+                }
             }
             return;
         }
